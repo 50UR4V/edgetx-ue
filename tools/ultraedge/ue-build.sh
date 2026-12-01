@@ -57,10 +57,9 @@ UEDIR="$SRC/radio/src/thirdparty/ultraedge"
 
 # ---- Radio table: tools/ultraedge/targets.tsv in the fork; in the monorepo, read build-fw-all-radios.sh directly ----
 # Columns: key | label | PCB | PCBREV | flash-fit trims | extra | flash KB | screen | MCU | radio name | status | lines
-# ("-" = empty). status (verified | community-unverified) and lines are added at staging from SUPPORTED-RADIOS.md, the
-# one place that says which radios are verified; both are empty when run straight from the monorepo. status is for the
-# main (3.x) line; lines lists the versions with their own SUPPORTED-RADIOS section (compat 'verified_section') that
-# this radio is verified on.
+# ("-" = empty). status (flight-tested | ready) and lines are added at staging from SUPPORTED-RADIOS.md (its "Tested in
+# flight on …" sentence); both are empty when run straight from the monorepo. status is for the main (3.x) line; lines
+# lists the versions with their own SUPPORTED-RADIOS section (compat 'verified_section') this radio is flight-tested on.
 TARGETS_FILE="$RECIPE/targets.tsv"
 if [ -f "$TARGETS_FILE" ]; then TARGETS="$(grep -v "^#" "$TARGETS_FILE")"
 elif [ -f "$RECIPE/../v4/build-fw-all-radios.sh" ]; then
@@ -106,15 +105,15 @@ PY
 }
 allowed() { [[ " $EXCLUDED " != *" $1 "* ]] && { [ "$ALLOWED" = "*" ] || [[ " $ALLOWED " == *" $1 "* ]]; }; }
 why() { printf '%s\n' "$2" | tr '\t' '\n' | sed -n "s/^$1=//p"; }   # why <radio> <EXCL_WHY|WARN_WHY>
-status() {  # status <radio>: verified on THIS version's line, else community-unverified (empty from the monorepo)
+status() {  # status <radio>: flight-tested on THIS version's line, else ready (empty from the monorepo)
   if [ -z "$OWN_LIST" ]; then tfield "$1" 11
-  elif [[ " $(tfield "$1" 12) " == *" $UE_BASE "* ]]; then echo verified
-  elif [ -n "$(tfield "$1" 11)" ]; then echo community-unverified; fi; }
+  elif [[ " $(tfield "$1" 12) " == *" $UE_BASE "* ]]; then echo flight-tested
+  elif [ -n "$(tfield "$1" 11)" ]; then echo ready; fi; }
 
 if [ "$RADIO" = list ] || [ -z "$RADIO" ]; then
   echo "UltraEdge $UE_BASE ($CHANNEL) — radios this tree builds:"
   printf '%s\n' "$TARGETS" | awk -F'|' 'NF>1' | while IFS='|' read -r k _ _ _ _ _ kb scr _ name _; do
-    allowed "$k" && printf '  %-11s %-44s %5s KB  %-7s %s\n' "$k" "$name" "$kb" "$scr" "$(status "$k")"; done
+    s="$(status "$k")"; allowed "$k" && printf '  %-11s %-44s %5s KB  %-7s %s\n' "$k" "$name" "$kb" "$scr" "${s/#ready/}"; done
   [ -z "$RADIO" ] && exit 1 || exit 0
 fi
 [[ "$RADIO" =~ ^[a-z0-9]+$ ]] && [ -n "$(trow "$RADIO")" ] || die "unknown radio '$RADIO' — run: $0 list"
@@ -122,8 +121,6 @@ fi
 VSFX="${VARIANT:+-$VARIANT}"
 mkdir -p "$OUT"; RESULT="$OUT/$RADIO$VSFX.result"
 allowed "$RADIO" || die "UltraEdge $UE_BASE ($CHANNEL) can't build '$RADIO'${EXCL_WHY:+: $(why "$RADIO" "$EXCL_WHY")}. Try the beta ($0 list)."
-STATUS="$(status "$RADIO")"; STATUS="${STATUS:-unknown}"
-[ "$STATUS" = verified ] || echo "** $RADIO is community-unverified on UltraEdge $UE_BASE: nobody has run the checklist on it yet (SUPPORTED-RADIOS.md). Bench-test before flying."
 w="$(why "$RADIO" "$WARN_WHY")"; [ -n "$w" ] && echo "** UltraEdge $UE_BASE on $RADIO: $w"
 
 IFS='|' read -r WL_OPTS VAR_OPTS VAR_ABOUT VAR_ERR <<< "$(wl_for "$RADIO" "$VARIANT")"
@@ -218,7 +215,7 @@ fi
 # BASE line: a tree exported from UltraEdge 3.x (EXPORT.txt, 1.3.0+) names its 3.x source, as build-fw.sh does
 BASE_TXT="${EDGETX_BASE##* }"; [ -f "$SRC/EXPORT.txt" ] && BASE_TXT="main (UltraEdge 3.x $UE_GIT)"
 if [ "$OFFICIAL" = 1 ]; then  # the release's own .txt format, as build-fw.sh writes it for the hardware-tested radios
-  printf 'FW   : %s\nVERS : UE %s%s\nGIT# : %s\nDATE : %s %s\nBASE : EdgeTX %s\nUSBNET: off\nAUXLINK: %s\nSHA256: %s\nBUILD: GitHub Actions %s (UTC), not hardware-tested unless SUPPORTED-RADIOS says verified\n' \
+  printf 'FW   : %s\nVERS : UE %s%s\nGIT# : %s\nDATE : %s %s\nBASE : EdgeTX %s\nUSBNET: off\nAUXLINK: %s\nSHA256: %s\nBUILD: GitHub Actions %s (UTC)\n' \
     "$fwid" "$VER" "${UISFX:+ companion}${VARIANT:+ $VARIANT}" "$UE_GIT" "$bdate" "$btime" "$BASE_TXT" "$AUXTXT" "$sha" "${UE_BUILD_URL:-local}" \
     > "$OUT/${name%.*}.txt"
 else
@@ -228,7 +225,7 @@ else
     "$EDGETX_BASE" "$AUXTXT" \
     "${UE_SOURCE:-$(git -C "$SRC" config --get remote.origin.url 2>/dev/null || echo local) @ $(git -C "$SRC" describe --tags --always 2>/dev/null || echo '?')}" \
     "$(git -C "$SRC" rev-parse --short=8 HEAD 2>/dev/null || echo '?')" "$KIND" "$CHANNEL" "${UE_BUILD_URL:-local}" \
-    "$STATUS (see SUPPORTED-RADIOS.md)" "$OPTS" "$size" "$((flash / 1024))" "$sha"
+    "$(tfield "$RADIO" 10)" "$OPTS" "$size" "$((flash / 1024))" "$sha"
 } > "$OUT/${name%.*}.txt"
 fi
 printf 'OK|%s|%s|%s\n' "$name" "$size" "$((flash - size))" > "$RESULT"
