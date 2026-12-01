@@ -156,8 +156,10 @@ jobs:
           name: UltraEdge-fw-${{ needs.plan.outputs.version }}-all-radios
           path: fw/
           retention-days: 30
+      # Attach only a complete run: never after a cancel, and never when a radio failed (collect itself runs always(),
+      # so the artifact and summary are still kept). A cancelled long-tail run once attached half its files (2026-12-01).
       - name: Attach to the GitHub Release
-        if: inputs.attach
+        if: inputs.attach && !cancelled() && needs.build.result == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.plan.outputs.tag }}
