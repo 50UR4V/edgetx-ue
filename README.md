@@ -21,16 +21,16 @@ New here? Start at [ultraedge.app](https://ultraedge.app).
 ## Download
 Get the `.bin` (or `.uf2` for H750 radios) for your radio from **[Releases](../../releases)** and follow `FLASHING.md` in that release.
 
-**v1.3.0** (pre-release, beta): for app 1.8.0 on Play open testing. Built on current EdgeTX (the main line); adds the
-radio's protection of a live model, start-up checks on the phone and Baylink pairing on the radio. Starts with the
-Pocket, Zorro, QX7 / QX7S (**not** the QX7 ACCESS) and TX16S; the other radios follow in the same release.
-**v1.2.2** (Latest, production): RadioMaster Pocket, Zorro and FrSky QX7 / QX7S as companion builds, RadioMaster TX16S
-as a full build, tested in flight; for app 1.7.1 and later. Each of these files carries wireless for an UltraEdge
-wireless module in the module bay (nano bay on the Pocket and Zorro, JR bay on the TX16S; on the QX7 with the model's
-Internal RF Off) and on AUX1 where the radio has it; a modified QX7 has its own `-auxmod` file
-([manual](https://github.com/50UR4V/UltraEdge-app/blob/main/UserManual/16-wireless.md)). **v1.1.2.4**: full builds for
-Pocket, Zorro and QX7, if you want to keep the radio's own menus. v1.2.2 has files for 56 EdgeTX radios in all
-(companion build on black-and-white radios, full build on colour radios); see [`SUPPORTED-RADIOS.md`](SUPPORTED-RADIOS.md).
+- **v1.3.0** (pre-release, beta), for app 1.8.0 on Play open testing: files for every radio in
+  [`SUPPORTED-RADIOS.md`](SUPPORTED-RADIOS.md), plus the QX7 `-auxmod` file. Built on the EdgeTX main line; adds the
+  radio's protection of a live model, start-up checks on the phone and Baylink pairing on the radio.
+- **v1.2.2** (Latest, production), for app 1.7.1 and later: files for 56 EdgeTX radios (companion build on
+  black-and-white radios, full build on colour radios). Wireless in the module bay (nano bay on the Pocket and Zorro, JR
+  bay on the TX16S; on the QX7 with the model's Internal RF Off) and on AUX1 where the radio has it; a modified QX7 has
+  its own `-auxmod` file ([manual](https://github.com/50UR4V/UltraEdge-app/blob/main/UserManual/16-wireless.md)).
+- **v1.1.2.4**: full builds for Pocket, Zorro and QX7, if you want to keep the radio's own menus.
+
+Tested in flight on RadioMaster Pocket, Zorro, TX16S and FrSky QX7 / QX7S (**not** the QX7 ACCESS).
 Which to pick: [User Manual › Which version?](https://github.com/50UR4V/UltraEdge-app/blob/main/UserManual/README.md#which-version).
 
 

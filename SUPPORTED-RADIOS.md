@@ -5,12 +5,11 @@ it builds for every radio EdgeTX supports. This page lists every radio with a re
 
 Firmware **v1.2.2** for every radio below (app **1.7.1**, production). It is built on **EdgeTX 3.0-dev** (base
 `90bbce17`), not EdgeTX 2.x: back up your SD card before you flash, and restore it if you go back to stock EdgeTX 2.x.
+Tested in flight on RadioMaster Pocket, Zorro, TX16S and FrSky QX7.
 **Beta:** firmware [**v1.3.0**](https://github.com/50UR4V/edgetx-ue/releases/tag/v1.3.0) (pre-release) has a file for
 every radio below, for app **1.8.0** on Google Play open testing. It is built on the EdgeTX main line; EdgeTX converts
 each model the first time it loads it and keeps a `.bak` copy.
 Want another language or build option? Build your own file with the [firmware builder](https://github.com/50UR4V/ultraedge-firmware-builder).
-
-**UltraEdge firmware v1.2.2 is ready for 56 EdgeTX radios.** Tested in flight on RadioMaster Pocket, Zorro, TX16S and FrSky QX7.
 
 **Wireless** (UltraEdge wireless module, Bluetooth): the module sits in the radio's module bay; AUX1 is the
 do-it-yourself option on radios that have the port. One firmware file per radio carries both, so you can add a module
@@ -101,8 +100,8 @@ Notes:
 - **Wireless "Later":** the bay link reaches other radios with a module bay in a later release. Radios without a bay
   or an AUX1 port have no wireless option.
 - RadioMaster TX16S and TX16S MKII use the same firmware. The TX16S MK3 is a different radio with its own `.uf2`.
-- Radios that EdgeTX added after our base (`90bbce17`) aren't listed yet. They arrive when UltraEdge moves to a newer
-  EdgeTX.
+- Radios that EdgeTX added after v1.2.2's base (`90bbce17`) aren't built yet. v1.3.0 is on the EdgeTX main line;
+  new radios are added after testing.
 
 
 ## Check your radio after flashing
@@ -114,7 +113,7 @@ Companion build the radio's own menus are gone; to get them back, flash stock Ed
 
 1. **Flash** the file for your radio from the firmware release (EdgeTX Buddy, or the bootloader). Flashing guide:
    `FLASHING.md` on the release.
-2. **Version page:** the radio shows `ultraedge-<your radio>` and `UE 1.2.2`. On a Companion build, open any menu:
+2. **Version page:** the radio shows `ultraedge-<your radio>` and `UE 1.2.2` (`UE 1.3.0` on the beta). On a Companion build, open any menu:
    the "settings are in the UltraEdge app" screen shows the same version, git and date.
 3. **Connect the app:** plug the phone in by USB and open UltraEdge. It connects and shows live channels.
 4. **Edit and save a model:** change something small (a mix weight or a model name), save, and check it on the
