@@ -133,7 +133,7 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
           RADIOS: ${{ needs.plan.outputs.radios }}
         run: |
-          cd fw
+          mkdir -p fw && cd fw   # no fw/ when no build finished (a run cancelled early): still write the summary
           python3 - <<'PY'
           import json, os
           rows, ok = [], 0
