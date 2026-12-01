@@ -20,17 +20,20 @@
 #   --opt -DNAME=VAL   an extra EdgeTX build option (repeatable; e.g. --opt -DBLUETOOTH=YES). Can't override the
 #                      radio, USB_COMPANION or UI. Extra options can stop a 512 KB radio fitting.
 #   --jobs N           parallel compile jobs (default: all cores)
+#   --variant NAME     an extra image of this radio that the version defines (compat 'variants', e.g. qx7 auxmod);
+#                      its files carry "-NAME" after the UI suffix and its own out/<radio>-NAME.result
 #   --official         release build (no "-selfbuild" label). Only in GitHub Actions on the repo compat.json names
 #                      (the release-build workflow, ADR-0049 D5).
 # Every run writes out/<radio>.result: "OK|<file>|<bytes>|<free>" or "FAIL|<reason>" (the release summary reads it).
 # --official names the files as the GitHub Release does (edgetx-ue-<name>-v<version>[-companion], release-names.tsv) and
-# writes the release's .txt format (FW/VERS/GIT#/DATE/BASE/USBNET/SHA256 + BUILD). USB Ethernet (s46) is never built here:
+# writes the release's .txt format (FW/VERS/GIT#/DATE/BASE/USBNET/AUXLINK/SHA256 + BUILD). Radios in the version's compat
+# 'wireless' list get its cmake options (1.3.0+: bay link + AUX1 in one universal image, as build-fw.sh builds them). USB Ethernet (s46) is never built here:
 # the public source has none, and -DUE_USBNET can't be passed.
 # Needs arm-none-eabi-gcc, cmake and python3 on PATH (the ghcr.io/edgetx/edgetx-dev image and a Codespace have them).
 set -euo pipefail
 
 RECIPE="$(cd "$(dirname "$0")" && pwd)"
-SRC=""; OUT="$PWD/out"; UI_REQ=""; LABEL="selfbuild"; LANG_="EN"; JOBS=""; EXTRA=(); OFFICIAL=0
+SRC=""; OUT="$PWD/out"; UI_REQ=""; LABEL="selfbuild"; LANG_="EN"; JOBS=""; EXTRA=(); OFFICIAL=0; VARIANT=""
 RADIO="${1:-}"; [ $# -gt 0 ] && shift
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -41,6 +44,7 @@ while [ $# -gt 0 ]; do
     --lang) LANG_="$(echo "$2" | tr a-z A-Z)"; shift 2 ;;
     --opt) EXTRA+=("$2"); shift 2 ;;
     --jobs) JOBS="$2"; shift 2 ;;
+    --variant) VARIANT="$2"; shift 2 ;;
     --official) OFFICIAL=1; shift ;;
     *) echo "!! unknown option '$1' (see the header of $0)"; exit 1 ;;
   esac
@@ -81,6 +85,25 @@ PY
 )"
 IFS='|' read -r CHANNEL ALLOWED COMP_SCREENS EDGETX_BASE EXCLUDED EXCL_WHY WARN_WHY ETX_TAG OWN_LIST <<< "$COMPAT"
 [ "$CHANNEL" = UNKNOWN ] && die "UltraEdge $UE_BASE isn't in compat.json — use a published release tag (compat.json lists them)"
+# 1.3.0+: the radios whose release image carries the wireless link, and the extra per-radio images ('variants').
+# Prints "<wireless opts for this radio>|<variant opts>|<variant about>|<error>" (empty fields when not used).
+wl_for() {  # wl_for <radio> <variant>
+  python3 - "$RECIPE/compat.json" "$UE_BASE" "$1" "$2" <<'PY'
+import json, re, sys
+_, path, ue, radio, var = sys.argv
+row = next(v for v in json.load(open(path))["versions"] if v["id"] == ue)
+ok = lambda o: all(re.fullmatch(r"-D[A-Z][A-Z0-9_]*=[A-Za-z0-9_.]+", x) for x in o.split())
+w = row.get("wireless", {}); wl = w.get("opts", "") if radio in w.get("radios", []) else ""
+vo = va = err = ""
+if var:
+    v = row.get("variants", {}).get(var)
+    if v is None: err = "UltraEdge %s has no '%s' image (variants: %s)" % (ue, var, " ".join(row.get("variants", {})) or "none")
+    elif radio not in v["radios"]: err = "the '%s' image is only for %s" % (var, " ".join(v["radios"]))
+    else: vo, va = v["opts"], v.get("about", "")
+if not (ok(wl) and ok(vo)): err = "compat.json wireless/variant options are malformed"
+print("|".join([wl, vo, va, err]))
+PY
+}
 allowed() { [[ " $EXCLUDED " != *" $1 "* ]] && { [ "$ALLOWED" = "*" ] || [[ " $ALLOWED " == *" $1 "* ]]; }; }
 why() { printf '%s\n' "$2" | tr '\t' '\n' | sed -n "s/^$1=//p"; }   # why <radio> <EXCL_WHY|WARN_WHY>
 status() {  # status <radio>: verified on THIS version's line, else community-unverified (empty from the monorepo)
@@ -95,12 +118,16 @@ if [ "$RADIO" = list ] || [ -z "$RADIO" ]; then
   [ -z "$RADIO" ] && exit 1 || exit 0
 fi
 [[ "$RADIO" =~ ^[a-z0-9]+$ ]] && [ -n "$(trow "$RADIO")" ] || die "unknown radio '$RADIO' — run: $0 list"
-mkdir -p "$OUT"; RESULT="$OUT/$RADIO.result"
+[ -z "$VARIANT" ] || [[ "$VARIANT" =~ ^[a-z0-9]+$ ]] || die "--variant: lower-case letters and digits"
+VSFX="${VARIANT:+-$VARIANT}"
+mkdir -p "$OUT"; RESULT="$OUT/$RADIO$VSFX.result"
 allowed "$RADIO" || die "UltraEdge $UE_BASE ($CHANNEL) can't build '$RADIO'${EXCL_WHY:+: $(why "$RADIO" "$EXCL_WHY")}. Try the beta ($0 list)."
 STATUS="$(status "$RADIO")"; STATUS="${STATUS:-unknown}"
 [ "$STATUS" = verified ] || echo "** $RADIO is community-unverified on UltraEdge $UE_BASE: nobody has run the checklist on it yet (SUPPORTED-RADIOS.md). Bench-test before flying."
 w="$(why "$RADIO" "$WARN_WHY")"; [ -n "$w" ] && echo "** UltraEdge $UE_BASE on $RADIO: $w"
 
+IFS='|' read -r WL_OPTS VAR_OPTS VAR_ABOUT VAR_ERR <<< "$(wl_for "$RADIO" "$VARIANT")"
+[ -z "$VAR_ERR" ] || die "$VAR_ERR"
 flav="$(tfield "$RADIO" 2)"; pcb="$(tfield "$RADIO" 3)"; pcbrev="$(tfield "$RADIO" 4)"; fit="$(tfield "$RADIO" 5)"
 extra_row="$(tfield "$RADIO" 6)"; flash=$(( $(tfield "$RADIO" 7) * 1024 )); screen="$(tfield "$RADIO" 8)"
 UI="$UI_REQ"
@@ -112,7 +139,7 @@ case "$UI" in FULL) ;; COMPANION) [[ " $COMP_SCREENS " == *" $screen "* ]] || di
 [[ "$LANG_" =~ ^[A-Z]{2}$ ]] || die "--lang: a two-letter EdgeTX translation code (EN, DE, FR, …)"
 for o in ${EXTRA[@]+"${EXTRA[@]}"}; do
   [[ "$o" =~ ^-D[A-Z][A-Z0-9_]*=[A-Za-z0-9_.]+$ ]] || die "--opt '$o': expected -DNAME=VALUE"
-  case "${o%%=*}" in -DPCB|-DPCBREV|-DUSB_COMPANION|-DUI_COMPANION|-DTRANSLATIONS|-DUE_USBNET) die "--opt ${o%%=*} is set by this script";; esac
+  case "${o%%=*}" in -DPCB|-DPCBREV|-DUSB_COMPANION|-DUI_COMPANION|-DTRANSLATIONS|-DUE_USBNET|-DUE_AUXMOD|-DUE_BAY_ROUTE_A) die "--opt ${o%%=*} is set by this script";; esac
 done
 
 # ---- Identity (ADR-0040): label "<version>-selfbuild", GIT# = the UltraEdge source commit (+mod when edited) ----
@@ -132,21 +159,21 @@ printf '// Generated by ue-build.sh (UltraEdge self-build, ADR-0049) — firmwar
   "$VER" "$UE_GIT" "$bdate" "$btime" > "$UEDIR/ue_version.h"
 
 UIFLAG=""; UISFX=""; [ "$UI" = COMPANION ] && { UIFLAG="-DUI_COMPANION=YES"; UISFX="-companion"; }
-builddir="$SRC/build-ue-$RADIO$UISFX"
+builddir="$SRC/build-ue-$RADIO$UISFX$VSFX"
 # A builddir keeps old -D values in its CMakeCache; start clean when the options changed (ADR-0041 lesson).
 # A stable EdgeTX base names itself (compat edgetx.version_tag) in EdgeTX's own version string, which the bootloader
 # and EdgeTX Buddy show; otherwise EdgeTX's default "pre-<x.y.z>-selfbuild" stays (the 3.0-dev lines).
 if [ -n "$ETX_TAG" ]; then export EDGETX_VERSION_TAG="$ETX_TAG"; else unset EDGETX_VERSION_TAG; fi
-OPTS="$(echo -DPCB=$pcb ${pcbrev:+-DPCBREV=$pcbrev} -DTRANSLATIONS=$LANG_ -DDEFAULT_TEMPLATE_SETUP=17 $fit $extra_row -DUSB_COMPANION=ON $UIFLAG ${EXTRA[*]+${EXTRA[*]}} | tr -s ' ')"
+OPTS="$(echo -DPCB=$pcb ${pcbrev:+-DPCBREV=$pcbrev} -DTRANSLATIONS=$LANG_ -DDEFAULT_TEMPLATE_SETUP=17 $fit $extra_row -DUSB_COMPANION=ON $UIFLAG $WL_OPTS $VAR_OPTS ${EXTRA[*]+${EXTRA[*]}} | tr -s ' ')"
 [ -f "$builddir/.ue-opts" ] && [ "$(cat "$builddir/.ue-opts")" != "$OPTS ${ETX_TAG}" ] && rm -rf "$builddir"
 mkdir -p "$builddir"; echo "$OPTS ${ETX_TAG}" > "$builddir/.ue-opts"
 gen=(); command -v ninja >/dev/null && gen=(-G Ninja)
-echo ">> UltraEdge $VER ($CHANNEL) · $flav · UI=$UI · EdgeTX $EDGETX_BASE"
+echo ">> UltraEdge $VER ($CHANNEL) · $flav${VARIANT:+ ($VARIANT)} · UI=$UI · EdgeTX $EDGETX_BASE"
 echo ">> cmake $OPTS"
 # shellcheck disable=SC2086  # OPTS is a validated, space-separated option list
 cmake -S "$SRC" -B "$builddir" ${gen[@]+"${gen[@]}"} $OPTS -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -Wno-dev \
   || die "[$flav] cmake configure failed"
-LOG="$OUT/$RADIO.log"
+LOG="$OUT/$RADIO$VSFX.log"
 # EdgeTX's make build (no Ninja in the edgetx-dev image) can compile board_lib before a hw_defs header it includes is
 # generated: the generator target is a dependency of 'board' only (seen on C14: stm32_pwm_inputs.inc). Build that
 # generator target in the inner build, then the firmware again.
@@ -167,28 +194,38 @@ fi
 bin="$builddir/arm-none-eabi/firmware.bin"; uf2="$builddir/arm-none-eabi/firmware.uf2"; ext=bin
 [ -f "$bin" ] && [ "$bin" -nt "$UEDIR/ue_version.h" ] || die "[$flav] build produced no firmware"
 [ -f "$uf2" ] && [ "$uf2" -nt "$UEDIR/ue_version.h" ] && ext=uf2   # H750 radios flash a .uf2
-for want in "ultraedge-" "$VER" "$UE_GIT" "$bdate" "$btime"; do     # the official identity gate (build-fw.sh)
+GATE=(); [ -n "$VARIANT" ] && GATE=("${UISFX:+companion }$VARIANT")   # e.g. "companion auxmod" on the Version page (s60)
+for want in "ultraedge-" "$VER" "$UE_GIT" "$bdate" "$btime" ${GATE[@]+"${GATE[@]}"}; do     # the official identity gate (build-fw.sh)
   LC_ALL=C grep -aqF -- "$want" "$bin" || die "[$flav] identity '$want' missing from the binary — not handed out"
 done
-name="UltraEdge-fw-$flav-$VER$UISFX.$ext"
+name="UltraEdge-fw-$flav-$VER$UISFX$VSFX.$ext"
 if [ "$OFFICIAL" = 1 ]; then
   pub="$(awk -F'|' -v k="$RADIO" '!/^#/ && $1==k {print $2}' "$RECIPE/release-names.tsv" 2>/dev/null)"
   [ -n "$pub" ] || die "[$flav] no public file name for '$RADIO' in release-names.tsv"
-  name="edgetx-ue-$pub-v$VER$UISFX.$ext"
+  name="edgetx-ue-$pub-v$VER$UISFX$VSFX.$ext"
 fi
 [ "$ext" = uf2 ] && cp "$uf2" "$OUT/$name" || cp "$bin" "$OUT/$name"
 size=$(stat -c%s "$bin" 2>/dev/null || stat -f%z "$bin")
 sha="$( (sha256sum "$OUT/$name" 2>/dev/null || shasum -a 256 "$OUT/$name") | cut -d' ' -f1)"
 fwid="$(LC_ALL=C grep -aoE 'ultraedge-[a-z0-9+]+' "$bin" | head -1)"
+# AUXLINK line, worded as build-fw.sh writes it for the release radios
+on() { [[ " $OPTS " == *" -D$1=ON "* ]]; }
+AUXTXT="off"
+if on UE_AUXLINK; then
+  AUXTXT="$(on UE_BAYLINK && echo 'Bay link (s61-s72) built in: the ESP32-C3 module in the module bay, UE-HD on the S.Port pin, dormant until Connect: BLE bay / UE-BLE; ' || true)"
+  AUXTXT="$AUXTXT${VAR_ABOUT:-UltraEdge AUX mode (s52) built in, dormant until AUX1 = UltraEdge}"
+fi
+# BASE line: a tree exported from UltraEdge 3.x (EXPORT.txt, 1.3.0+) names its 3.x source, as build-fw.sh does
+BASE_TXT="${EDGETX_BASE##* }"; [ -f "$SRC/EXPORT.txt" ] && BASE_TXT="main (UltraEdge 3.x $UE_GIT)"
 if [ "$OFFICIAL" = 1 ]; then  # the release's own .txt format, as build-fw.sh writes it for the hardware-tested radios
-  printf 'FW   : %s\nVERS : UE %s%s\nGIT# : %s\nDATE : %s %s\nBASE : EdgeTX %s\nUSBNET: off\nSHA256: %s\nBUILD: GitHub Actions %s (UTC), not hardware-tested unless SUPPORTED-RADIOS says verified\n' \
-    "$fwid" "$VER" "${UISFX:+ companion}" "$UE_GIT" "$bdate" "$btime" "${EDGETX_BASE##* }" "$sha" "${UE_BUILD_URL:-local}" \
+  printf 'FW   : %s\nVERS : UE %s%s\nGIT# : %s\nDATE : %s %s\nBASE : EdgeTX %s\nUSBNET: off\nAUXLINK: %s\nSHA256: %s\nBUILD: GitHub Actions %s (UTC), not hardware-tested unless SUPPORTED-RADIOS says verified\n' \
+    "$fwid" "$VER" "${UISFX:+ companion}${VARIANT:+ $VARIANT}" "$UE_GIT" "$bdate" "$btime" "$BASE_TXT" "$AUXTXT" "$sha" "${UE_BUILD_URL:-local}" \
     > "$OUT/${name%.*}.txt"
 else
 { printf 'FW    : %s\nVERS  : UE %s%s\nGIT#  : %s\nDATE  : %s %s (UTC)\n' \
-    "$fwid" "$VER" "${UISFX:+ companion}" "$UE_GIT" "$bdate" "$btime"
-  printf 'BASE  : EdgeTX %s\nUSBNET: off\nSOURCE: %s (commit %s)\nBUILD : %s (%s, %s)\nRADIO : %s\nOPTS  : %s\nSIZE  : %s bytes of %s KB\nSHA256: %s\n' \
-    "$EDGETX_BASE" \
+    "$fwid" "$VER" "${UISFX:+ companion}${VARIANT:+ $VARIANT}" "$UE_GIT" "$bdate" "$btime"
+  printf 'BASE  : EdgeTX %s\nUSBNET: off\nAUXLINK: %s\nSOURCE: %s (commit %s)\nBUILD : %s (%s, %s)\nRADIO : %s\nOPTS  : %s\nSIZE  : %s bytes of %s KB\nSHA256: %s\n' \
+    "$EDGETX_BASE" "$AUXTXT" \
     "${UE_SOURCE:-$(git -C "$SRC" config --get remote.origin.url 2>/dev/null || echo local) @ $(git -C "$SRC" describe --tags --always 2>/dev/null || echo '?')}" \
     "$(git -C "$SRC" rev-parse --short=8 HEAD 2>/dev/null || echo '?')" "$KIND" "$CHANNEL" "${UE_BUILD_URL:-local}" \
     "$STATUS (see SUPPORTED-RADIOS.md)" "$OPTS" "$size" "$((flash / 1024))" "$sha"
