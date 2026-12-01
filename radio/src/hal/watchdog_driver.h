@@ -31,7 +31,9 @@ void watchdogInit(unsigned int duration);
 // Resets IWDG timer
 void watchdogReset();
 
-#if defined(USE_WATCHDOG)
+// The simulator keeps a stand-in (targets/simu/timers_driver.cpp): it cannot
+// reset anything, but it records how long the firmware went without feeding.
+#if defined(USE_WATCHDOG) || defined(SIMU)
   #define WDG_ENABLE(x) watchdogInit(x)
   #define WDG_RESET()   watchdogReset()
 #else

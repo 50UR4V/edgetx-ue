@@ -25,11 +25,13 @@
 
 #include "os/task.h"
 
-#include "edgetx.h"
+#include "edgetx_core.h"
 #include "switches.h"
 #include "hal/usb_driver.h"
 
 #include "hal/watchdog_driver.h"
+
+#include <atomic>
 
 #if defined(HALL_SYNC) && !defined(SIMU)
 #include "stm32_gpio.h"
@@ -47,32 +49,66 @@ TASK_DEFINE_STACK(mixerStack, MIXER_STACK_SIZE);
 // channels and sending them out
 static mutex_handle_t mixerMutex;
 
+// The lock can be taken again by the task that holds it: the model arena
+// takes it for every operation that moves model data, and is called by code
+// that already holds it (and by the mixer itself). The RTOS mutex is not
+// recursive, so the owner and the depth are kept here. Reading the owner
+// without the lock is safe: it equals the caller only if the caller wrote it.
+// Before mixerTaskInit() there is no mixer to keep out (and no mutex): the
+// boot model load runs then, and the lock functions do nothing.
+static bool mixerMutexCreated = false;
+static std::atomic<void*> mixerLockOwner{nullptr};
+static uint8_t mixerLockDepth = 0;
+
 // The mixer will start in 'paused' mode
 // and start working properly once
 // mixerTaskStart() has been called.
 static bool _mixer_started = false;
 static bool _mixer_running = false;
 
+// Set while the pre-flight checks hold the RF off and owe the start: until
+// they release it, nothing else starts the mixer (mixerTaskHoldStart()).
+static bool _start_held = false;
+
+static bool mixerLockEnter(bool wait)
+{
+  if (!mixerMutexCreated) return true;
+  void* me = task_current();
+  if (mixerLockOwner != me) {
+    if (wait) mutex_lock(&mixerMutex);
+    else if (!mutex_trylock(&mixerMutex)) return false;
+    mixerLockOwner = me;
+  }
+  // 0 whenever nobody holds the lock
+  mixerLockDepth++;
+  return true;
+}
+
 void mixerTaskLock()
 {
-  mutex_lock(&mixerMutex);
+  mixerLockEnter(true);
 }
 
 // returns true if the lock could be acquired
 bool mixerTaskTryLock()
 {
-  return mutex_trylock(&mixerMutex);
+  return mixerLockEnter(false);
 }
 
 void mixerTaskUnlock()
 {
-  mutex_unlock(&mixerMutex);
+  if (!mixerMutexCreated) return;
+  if (--mixerLockDepth == 0) {
+    mixerLockOwner = nullptr;
+    mutex_unlock(&mixerMutex);
+  }
 }
 
 void mixerTaskInit()
 {
   mixerSchedulerInit();
   mutex_create(&mixerMutex);
+  mixerMutexCreated = true;
   task_create(&mixerTaskId, mixerTask, "mixer", mixerStack, MIXER_STACK_SIZE,
               MIXER_TASK_PRIO);
   mixerSchedulerStart();
@@ -83,8 +119,19 @@ bool mixerTaskStarted()
   return _mixer_started;
 }
 
+void mixerTaskHoldStart(bool hold)
+{
+  _start_held = hold;
+}
+
+bool mixerTaskStartHeld()
+{
+  return _start_held;
+}
+
 void mixerTaskStart()
 {
+  if (_start_held) return;
   _mixer_started = true;
   _mixer_running = true;
 }
@@ -136,6 +183,8 @@ void execMixerFrequentActions()
 #endif
 }
 
+__attribute__((weak)) void customMixerActions() {}
+
 void mixerTask()
 {
   while (task_running()) {
@@ -181,6 +230,10 @@ void mixerTask()
       mixerTaskLock();
 
       doMixerCalculations();
+
+      // Radio specific mixer actions
+      customMixerActions();
+
       pulsesSendChannels();
       doMixerPeriodicUpdates();
 
@@ -197,14 +250,18 @@ void mixerTask()
       }
 #endif
 
-      // we are the main actor to reset the watchdog timer
-      // so let's do it here.
-      WDG_RESET();
-
       t0 = timersGetUsTick() - t0;
       if (t0 > maxMixerDuration)
         maxMixerDuration = t0;
     }
+
+    // This task is the one that feeds the watchdog, once per pass, whether
+    // or not the mixer is running: the loop above wakes at least every
+    // MIXER_MAX_PERIOD. A mixer held off (pre-flight checks, a model load, a
+    // stick mode change) is not a hung radio and must not be reset; a pass
+    // that hangs in the calculations above, or on the mixer lock, never gets
+    // here and still is.
+    WDG_RESET();
   }
 }
 

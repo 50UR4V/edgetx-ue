@@ -47,6 +47,15 @@ uint32_t abnormalRebootGetCmd();
 // Reset reboot command
 void abnormalRebootResetCmd();
 
+// "The pre-flight checks are holding the RF off", kept where a watchdog reset
+// does not erase it (an RTC backup register on STM32). A reset that happens
+// during such a hold must come back holding, not transmitting.
+void abnormalRebootSetChecksHold(bool held);
+
+// What was recorded when the radio last stopped; clears the record, so call
+// it once per boot. Only meaningful after an unexpected restart.
+bool abnormalRebootTakeChecksHold();
+
 #define UNEXPECTED_SHUTDOWN() \
   (abnormalRebootGetCause() == ARC_Watchdog)
 

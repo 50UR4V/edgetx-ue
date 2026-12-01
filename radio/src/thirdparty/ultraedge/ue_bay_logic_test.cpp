@@ -180,6 +180,20 @@ int main()
     CHECK(strlen(pendingText(b, 2, "EXIT")) <= 32);   // fits the 128-px B&W status line in SMLSIZE
   }
 
+  // R-BAY-EXT-RF-OFF: entering the bay with an External RF set, and leaving it
+  {
+    CHECK(bayRfOnEnter(false, false, false) == RF_NOTHING);
+    CHECK(bayRfOnEnter(true, false, false) == RF_ASK_OFF);        // colour: ask
+    CHECK(bayRfOnEnter(true, false, true) == RF_AUTO_OFF);        // companion UI: do it, with a notice
+    CHECK(bayRfOnEnter(true, true, false) == RF_REFUSE_LIVE);     // never while a receiver may be listening
+    CHECK(bayRfOnEnter(true, true, true) == RF_REFUSE_LIVE);
+    CHECK(bayRfOnLeave(false, true, false, false) == RF_NOTHING); // nothing kept for this model
+    CHECK(bayRfOnLeave(true, true, false, false) == RF_ASK_RESTORE);
+    CHECK(bayRfOnLeave(true, true, false, true) == RF_AUTO_RESTORE);
+    CHECK(bayRfOnLeave(true, false, false, true) == RF_DROP_COPY);  // the pilot set External RF since
+    CHECK(bayRfOnLeave(true, true, true, true) == RF_NOTHING);      // live: keep the copy for later
+  }
   std::printf("%s (%d failure%s)\n", fails ? "FAILED" : "ok", fails, fails == 1 ? "" : "s");
+
   return fails ? 1 : 0;
 }

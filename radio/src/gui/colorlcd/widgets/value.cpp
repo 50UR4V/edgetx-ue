@@ -24,7 +24,8 @@
 
 #define ETX_STATE_TIMER_ELAPSED LV_STATE_USER_1
 #define ETX_STATE_TELEM_STALE LV_STATE_USER_2
-#define ETX_STATE_LARGE_FONT LV_STATE_USER_3
+#define ETX_STATE_L_FONT LV_STATE_USER_3
+#define ETX_STATE_XL_FONT LV_STATE_USER_4
 
 #define STR_V (STR_VTELEMUNIT[1])
 
@@ -59,33 +60,65 @@ class ValueWidget : public Widget
     etx_txt_color(label, COLOR_THEME_DISABLED_INDEX, ETX_STATE_TELEM_STALE);
     lv_label_set_text(label, "");
 
-    valueShadow = etx_label_create(lvobj, FONT_L_INDEX);
+    valueShadow = etx_label_create(lvobj);
     lv_obj_add_style(valueShadow, &valueStyle, LV_PART_MAIN);
     lv_obj_set_style_text_color(valueShadow, lv_color_black(), LV_PART_MAIN);
-    etx_font(valueShadow, FONT_XL_INDEX, ETX_STATE_LARGE_FONT);
+    etx_font(valueShadow, FONT_L_INDEX, ETX_STATE_L_FONT);
+    etx_font(valueShadow, FONT_XL_INDEX, ETX_STATE_XL_FONT);
     lv_label_set_text(valueShadow, "");
 
-    value = etx_label_create(lvobj, FONT_L_INDEX);
+    value = etx_label_create(lvobj);
     lv_obj_add_style(value, &valueStyle, LV_PART_MAIN);
     etx_txt_color(value, COLOR_THEME_WARNING_INDEX, ETX_STATE_TIMER_ELAPSED);
     etx_txt_color(value, COLOR_THEME_DISABLED_INDEX, ETX_STATE_TELEM_STALE);
-    etx_font(value, FONT_XL_INDEX, ETX_STATE_LARGE_FONT);
+    etx_font(value, FONT_L_INDEX, ETX_STATE_L_FONT);
+    etx_font(value, FONT_XL_INDEX, ETX_STATE_XL_FONT);
     lv_label_set_text(value, "");
 
     update();
     foreground();
   }
 
+  void setValueText(std::string& text)
+  {
+    // Calculate font size and text position based on text width and window size
+    int fontSize = 0;
+    int w = getTextWidth(text.c_str(), 0, FONT(XL));
+    if ((height() >= H_CHK) && (w + valueX + 1 <= width())) {
+      fontSize = ETX_STATE_XL_FONT;
+    } else {
+      w = getTextWidth(text.c_str(), 0, FONT(L));
+      if (w + valueX + 1 <= width()) {
+        fontSize = ETX_STATE_L_FONT;
+      }
+    }
+    if (fontSize) {
+      lv_obj_add_state(value, fontSize);
+      lv_obj_add_state(valueShadow, fontSize);
+      lv_obj_set_pos(valueShadow, valueX + 1, valueY + 1);
+      lv_obj_set_pos(value, valueX, valueY);
+    } else {
+      lv_obj_clear_state(value, ETX_STATE_L_FONT | ETX_STATE_XL_FONT);
+      lv_obj_clear_state(valueShadow, ETX_STATE_L_FONT | ETX_STATE_XL_FONT);
+      lv_obj_set_pos(valueShadow, valueX + 1, valueY + 1 + PAD_SMALL);
+      lv_obj_set_pos(value, valueX, valueY + PAD_SMALL);
+    }
+  
+    lv_label_set_text(value, text.c_str());
+    lv_label_set_text(valueShadow, text.c_str());
+  }
+
   void foreground() override
   {
-    if (!loaded || _deleted) return;
+    if (!loaded || deleted()) return;
 
     bool changed = false;
 
     auto widgetData = getPersistentData();
 
     // get source from options[0]
-    mixsrc_t field = widgetData->options[0].value.unsignedValue;
+    uint32_t raw = widgetData->options[0].value.unsignedValue;
+    SourceRef field = SourceRef::fromUint32(raw);
 
     // if value changed
     auto newValue = getValue(field);
@@ -94,9 +127,9 @@ class ValueWidget : public Widget
       changed = true;
     } else {
       // if telemetry value, and telemetry offline or old data
-      if (field >= MIXSRC_FIRST_TELEM) {
+      if (field.type == SOURCE_TYPE_TELEMETRY) {
         TelemetryItem& telemetryItem =
-            telemetryItems[(field - MIXSRC_FIRST_TELEM) / 3];
+            telemetryItems[field.index / 3];
         bool telemState = !telemetryItem.isAvailable() || telemetryItem.isOld();
         if (lastTelemState != telemState) {
           lastTelemState = telemState;
@@ -113,16 +146,16 @@ class ValueWidget : public Widget
                          ETX_STATE_TIMER_ELAPSED | ETX_STATE_TELEM_STALE);
 
       // Check for disabled or warning color states
-      if (field >= MIXSRC_FIRST_TIMER && field <= MIXSRC_LAST_TIMER) {
-        TimerState& timerState = timersStates[field - MIXSRC_FIRST_TIMER];
+      if (field.type == SOURCE_TYPE_TIMER) {
+        TimerState& timerState = timersStates[field.index];
         if (timerState.val < 0) {
           // Set warning color
           lv_obj_add_state(label, ETX_STATE_TIMER_ELAPSED);
           lv_obj_add_state(value, ETX_STATE_TIMER_ELAPSED);
         }
-      } else if (field >= MIXSRC_FIRST_TELEM) {
+      } else if (field.type == SOURCE_TYPE_TELEMETRY) {
         TelemetryItem& telemetryItem =
-            telemetryItems[(field - MIXSRC_FIRST_TELEM) / 3];
+            telemetryItems[field.index / 3];
         if (!telemetryItem.isAvailable() || telemetryItem.isOld()) {
           // Set disabled color
           lv_obj_add_state(label, ETX_STATE_TELEM_STALE);
@@ -132,38 +165,33 @@ class ValueWidget : public Widget
 
       std::string valueTxt;
 
-      // Set value text
-      if (field == MIXSRC_TX_VOLTAGE) {
-        valueTxt =
-            getSourceCustomValueString(field, newValue, valueFlags);
-        valueTxt += STR_V;
-      } else if (field == MIXSRC_TX_TIME) {
+      // Set value text — use getSourceCustomValueString for most types
+      if (field.type == SOURCE_TYPE_TX_TIME) {
         TimerOptions timerOptions;
         timerOptions.options = SHOW_TIME;
         valueTxt = getTimerString(newValue, timerOptions);
-      } else if (field >= MIXSRC_FIRST_TIMER && field <= MIXSRC_LAST_TIMER) {
-        TimerState& timerState = timersStates[field - MIXSRC_FIRST_TIMER];
+      } else if (field.type == SOURCE_TYPE_TIMER) {
+        TimerState& timerState = timersStates[field.index];
         TimerOptions timerOptions;
         timerOptions.options = SHOW_TIMER;
         valueTxt = getTimerString(abs(timerState.val), timerOptions);
-      } else if (field >= MIXSRC_FIRST_TELEM) {
+      } else if (field.type == SOURCE_TYPE_TELEMETRY) {
         std::string getSensorCustomValue(uint8_t sensor, int32_t value,
                                          LcdFlags flags);
-        valueTxt = getSensorCustomValue((field - MIXSRC_FIRST_TELEM) / 3,
+        valueTxt = getSensorCustomValue(field.index / 3,
                                         newValue, valueFlags);
 #if defined(LUA_INPUTS)
-      }
-      else if (field >= MIXSRC_FIRST_LUA && field <= MIXSRC_LAST_LUA) {
-        valueTxt =
-            getSourceCustomValueString(field, calcRESXto1000(newValue), valueFlags | PREC1);
+      } else if (field.type == SOURCE_TYPE_LUA) {
+        valueTxt = formatNumberAsString(calcRESXto1000(newValue), valueFlags | PREC1);
 #endif
       } else {
         valueTxt =
             getSourceCustomValueString(field, newValue, valueFlags);
+        if (field.type == SOURCE_TYPE_TX_VOLTAGE)
+          valueTxt += STR_V;
       }
 
-      lv_label_set_text(value, valueTxt.c_str());
-      lv_label_set_text(valueShadow, valueTxt.c_str());
+      setValueText(valueTxt);
     }
   }
 
@@ -179,6 +207,8 @@ class ValueWidget : public Widget
   lv_obj_t* value;
   lv_obj_t* valueShadow;
   LcdFlags valueFlags = 0;
+  lv_coord_t valueX = 0;
+  lv_coord_t valueY = VAL_Y1;
 
   static LAYOUT_VAL_SCALED(VAL_Y1, 14)
   static LAYOUT_VAL_SCALED(VAL_Y2, 18)
@@ -187,12 +217,12 @@ class ValueWidget : public Widget
 
   void update() override
   {
-    if (!loaded || _deleted) return;
+    if (!loaded || deleted()) return;
 
     auto widgetData = getPersistentData();
 
     // get source from options[0]
-    mixsrc_t field = widgetData->options[0].value.unsignedValue;
+    SourceRef field = SourceRef::fromUint32(widgetData->options[0].value.unsignedValue);
 
     // get color from options[1]
     etx_txt_color_from_flags(label, widgetData->options[1].value.unsignedValue);
@@ -206,49 +236,19 @@ class ValueWidget : public Widget
 
     lv_coord_t labelX = 0;
     lv_coord_t labelY = 0;
-    lv_coord_t valueX = 0;
-    lv_coord_t valueY = VAL_Y1;
-
-    // Set font to L
-    lv_obj_clear_state(value, ETX_STATE_LARGE_FONT);
-    lv_obj_clear_state(valueShadow, ETX_STATE_LARGE_FONT);
+    valueX = 0;
+    valueY = VAL_Y1;
 
     // Get positions, alignment and value font size.
-    if (height() < H_CHK) {
-      if (width() >= W_CHK) {
-        lblAlign = ALIGN_LEFT;
-        valAlign = ALIGN_RIGHT;
-        labelX = PAD_SMALL;
-        labelY = PAD_TINY;
-        valueX = -PAD_SMALL;
-        valueY = -PAD_TINY;
-      }
-    } else {
+    if (height() >= H_CHK) {
       labelX = (lblAlign == ALIGN_LEFT)     ? PAD_SMALL
                : (lblAlign == ALIGN_CENTER) ? -PAD_THREE
                                             : -PAD_SMALL;
-      labelY = 2;
+      labelY = PAD_TINY;
       valueX = (valAlign == ALIGN_LEFT)     ? PAD_SMALL
                : (valAlign == ALIGN_CENTER) ? 1
                                             : -PAD_SMALL;
       valueY = VAL_Y2;
-      if (field >= MIXSRC_FIRST_TELEM) {
-        int8_t sensor = 1 + (field - MIXSRC_FIRST_TELEM) / 3;
-        if (!isGPSSensor(sensor) && !isSensorUnit(sensor, UNIT_DATETIME) && !isSensorUnit(sensor, UNIT_TEXT)) {
-          // Set font to XL
-          lv_obj_add_state(value, ETX_STATE_LARGE_FONT);
-          lv_obj_add_state(valueShadow, ETX_STATE_LARGE_FONT);
-        }
-      }
-#if defined(INTERNAL_GPS)
-      else if (field == MIXSRC_TX_GPS) {
-      }
-#endif
-      else {
-        // Set font to XL
-        lv_obj_add_state(value, ETX_STATE_LARGE_FONT);
-        lv_obj_add_state(valueShadow, ETX_STATE_LARGE_FONT);
-      }
     }
 
     // Set text alignment

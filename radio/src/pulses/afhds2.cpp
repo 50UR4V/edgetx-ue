@@ -19,7 +19,7 @@
  * GNU General Public License for more details.
  */
 
-#include "edgetx.h"
+#include "edgetx_core.h"
 #include "afhds2.h"
 #include "flysky.h"
 

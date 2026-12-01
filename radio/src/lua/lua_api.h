@@ -213,13 +213,13 @@ extern uint8_t instructionsPercent;
 #define LUA_TASK_PERIOD_TICKS                5   // 50 ms
 
 struct LuaField {
-  uint16_t id;
+  uint32_t id;
   char name[20];
   char desc[50];
 };
 
 bool luaFindFieldByName(const char * name, LuaField & field, unsigned int flags=0);
-bool luaFindFieldById(int id, LuaField & field, unsigned int flags=0);
+bool luaFindFieldById(uint32_t id, LuaField & field, unsigned int flags=0);
 void luaLoadThemes();
 
 // Unregister LUA widget factories
@@ -233,6 +233,7 @@ void luaUnregisterWidgets();
 
 bool readToolName(char * toolName, const char * filename);
 bool isRadioScriptTool(const char * filename);
+bool resolveRadioScriptTool(char* path, bool inFolder);
 
 struct LuaMemTracer {
   const char * script;
@@ -249,6 +250,7 @@ void l_pushtablebool(lua_State* ls, const char * key, bool value);
 #else  // defined(LUA)
 
 #define luaInit()
+#define luaInitMainState()
 #define LUA_LOAD_MODEL_SCRIPTS()
 
 #endif // defined(LUA)

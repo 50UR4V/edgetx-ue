@@ -144,11 +144,12 @@
 #define TR_AUX_SERIAL_MODES_9          "デバッグ"
 #define TR_AUX_SERIAL_MODES_10         "SpaceMouse"
 #define TR_AUX_SERIAL_MODES_11         "外部モジュール"
+#define TR_GLOBAL                      "グローバル"
 #define TR_SWTYPES_1                   "なし"
 #define TR_SWTYPES_2                   "トグル"
 #define TR_SWTYPES_3                   "2POS"
 #define TR_SWTYPES_4                   "3POS"
-#define TR_SWTYPES_5                   "グローバル"
+#define TR_SWTYPES_5                   TR_GLOBAL
 #define TR_POTTYPES_1                  "なし"
 #define TR_POTTYPES_2                  "ダイヤル"
 #define TR_POTTYPES_3                  TR("Pot w. det","ダイヤル(ノッチ)")
@@ -167,6 +168,11 @@
 #define TR_USBMODES_2                  TR("Joyst","JoyStick")
 #define TR_USBMODES_3                  TR("SDカード","ストレージ")
 #define TR_USBMODES_4                  "シリアル"
+#define TR_MODEL_USBMODES_1            TR_GLOBAL
+#define TR_MODEL_USBMODES_2            TR_USBMODES_1
+#define TR_MODEL_USBMODES_3            TR_USBMODES_2
+#define TR_MODEL_USBMODES_4            TR_USBMODES_3
+#define TR_MODEL_USBMODES_5            TR_USBMODES_4
 #define TR_JACK_MODES_1                "確認"
 #define TR_JACK_MODES_2                "音声"
 #define TR_JACK_MODES_3                "トレーナー"
@@ -197,7 +203,7 @@
 #define TR_CURVE_TYPES_1               "スタンダード"
 #define TR_CURVE_TYPES_2               "カスタム"
 
-#define TR_ADCFILTERVALUES_1           "グローバル"
+#define TR_ADCFILTERVALUES_1           TR_GLOBAL
 #define TR_ADCFILTERVALUES_2           "OFF"
 #define TR_ADCFILTERVALUES_3           "ON"
 
@@ -309,6 +315,14 @@
 #define TR_VTELEMUNIT_28               "us"
 #define TR_VTELEMUNIT_29               "km"
 #define TR_VTELEMUNIT_30               "dBm"
+#define TR_VTELEMUNIT_31               ""
+#define TR_VTELEMUNIT_32               ""
+#define TR_VTELEMUNIT_33               ""
+#define TR_VTELEMUNIT_34               ""
+#define TR_VTELEMUNIT_35               ""
+#define TR_VTELEMUNIT_36               "h"
+#define TR_VTELEMUNIT_37               "min"
+#define TR_VTELEMUNIT_38               "s"
 
 #define TR_VTELEMSCREENTYPE_1          "無効"
 #define TR_VTELEMSCREENTYPE_2          "数値"
@@ -359,12 +373,15 @@
 
 #define TR_IMU_VSRCRAW_1             "チルトX軸"
 #define TR_IMU_VSRCRAW_2             "チルトY軸"
+#define TR_IMU_VSRCRAW_3             "Accl"
 
 #define TR_CYC_VSRCRAW_1             "CYC1"
 #define TR_CYC_VSRCRAW_2             "CYC2"
 #define TR_CYC_VSRCRAW_3             "CYC3"
 
 #define TR_SRC_BATT                    "Batt"
+#define TR_SRC_BAT_CURRENT             "BatI"
+#define TR_SRC_BAT_POWER               "BatP"
 #define TR_SRC_TIME                    "Time"
 #define TR_SRC_GPS                     "GPS"
 #define	TR_SRC_LIGHT                   "Ambient light"
@@ -537,6 +554,11 @@
 #define TR_BATTERY_RANGE               TR("Batt. range", "バッテリー表示範囲")
 #define TR_BATTERYCHARGING             "充電中..."
 #define TR_BATTERYFULL                 "フル充電"
+#define TR_CHARGE_DETECTING            "検出中..."
+#define TR_CHARGE_TOPPING_OFF          "仕上げ充電中..."
+#define TR_CHARGE_NOT_CHARGING         "未充電"
+#define TR_PRESS_RTN_TO_CLOSE          "RTNを押して閉じる"
+#define TR_PRESS_RTN_TO_POWER_OFF      "RTNを押して電源オフ"
 #define TR_BATTERYNONE                 "バッテリー空!!"
 #define TR_BATTERYWARNING              "バッテリー低値"
 #define TR_INACTIVITYALARM             "無効な状態"
@@ -546,6 +568,9 @@
 #define TR_TRAINER_SHUTDOWN_ALARM      TR("Trainer shutdown", "シャットダウン時にトレーナーをチェック")
 #define TR_MODEL_STILL_POWERED         "電源が入ったままです"
 #define TR_TRAINER_STILL_CONNECTED     "トレーナー通信はまだ継続しています"
+#define TR_TRAINER_JACK_MODE           "Trainer lead"
+#define TR_TRAINER_JACK_MODES_1        "Crossover"
+#define TR_TRAINER_JACK_MODES_2        "Standard"
 #define TR_USB_STILL_CONNECTED         "USBが接続されたままです"
 #define TR_MODEL_SHUTDOWN              "シャットダウンしますか？"
 #define TR_PRESS_ENTER_TO_CONFIRM      "Enterを押して確認してください"
@@ -556,6 +581,13 @@
 #define TR_BEEPCOUNTDOWN               "カウントダウン"
 #define TR_PERSISTENT                  TR("Persist.", "持続設定")
 #define TR_BACKLIGHT_LABEL             "バックライト"
+#define TR_STATUS_LED                  "ステータスLED"
+#define TR_STATUS_LED_ERROR            "エラー"
+#define TR_STATUS_LED_READY            "準備完了"
+#define TR_STATUS_LED_EMIT             "送信中"
+#define TR_STATUS_LED_COLORS_1         "赤"
+#define TR_STATUS_LED_COLORS_2         "緑"
+#define TR_STATUS_LED_COLORS_3         "青"
 #define TR_STATUS                      "ステータス"
 #define TR_BLONBRIGHTNESS              "バックライトON"
 #define TR_BLOFFBRIGHTNESS             "バックライトOFF"
@@ -693,11 +725,9 @@
 #define TR_MULTI_SERVOFREQ             TR("Servo rate", "サーボ レート")
 #define TR_MULTI_MAX_THROW             TR("Max. Throw", "Max. throw有効")
 #define TR_MULTI_RFCHAN                TR("RF Channel", "送信チャンネル選択")
-#define TR_AFHDS3_RX_FREQ              TR("RX freq.", "受信周波数")
 #define TR_AFHDS3_ONE_TO_ONE_TELEMETRY TR("Unicast/Tel.", "ユニキャスト/テレメトリー")
 #define TR_AFHDS3_ONE_TO_MANY          "マルチキャスト"
 #define TR_AFHDS3_ACTUAL_POWER         TR("Act. pow", "実電力")
-#define TR_AFHDS3_POWER_SOURCE         TR("Power src.", "出力ソース")
 #define TR_IBUS2_SENSORS_MODE_ONLY     "Only in the iBUS2 mode can the sensors be set."
 #define TR_GPS_COORDS_FORMAT           TR("GPS Coords", "GPS座標形式")
 #define TR_VARIO                       TR("Vario", "バリオメーター")
@@ -706,6 +736,8 @@
 #define TR_REPEAT_AT_ZERO              "ゼロ リピート"
 #define TR_BATT_CALIB                  TR("Batt. calib", "バッテリー\nキャリブレーション")
 #define TR_VOLTAGE                     TR("Voltage", "電圧ソース")
+#define TR_MODULE_SENSOR_VOLTAGE       "電圧"
+#define TR_MODULE_SENSOR_CURRENT       "電流"
 #define TR_SELECT_MODEL                "モデル選択"
 #define TR_SELECT_MODE                 "モード選択"
 #define TR_CREATE_MODEL                "モデル作成"
@@ -767,6 +799,8 @@
 #define TR_SPECTRUM_ANALYSER_INT       "スペクトラム\n(内部)"
 #define TR_GHOST_MODULE_CONFIG         "Ghost module config"
 #define TR_GPS_MODEL_LOCATOR           "GPS model locator"
+#define TR_GPS_URI_STANDARD            "Standard"
+#define TR_GPS_URI_APPLE_MAPS          "Apple Maps"
 #define TR_REFRESH                     "Refresh"
 #define TR_SDCARD_FULL                 "SDカード空き容量なし"
 #define   TR_SDCARD_FULL_EXT            TR_BW_COL(TR_SDCARD_FULL "\036Logs & Screenshots" LCDW_128_LINEBREAK "disabled", TR_SDCARD_FULL "\nログとスクリーンショット保存が無効")
@@ -1270,6 +1304,7 @@
 #define TR_VOICE_SWEDISH                "スウェーデン-SV"
 #define TR_VOICE_TAIWANESE              "中文-TW"
 #define TR_VOICE_JAPANESE               "日本-JP"
+#define TR_VOICE_ARABIC                 "アラビア-AR"
 #define TR_VOICE_HEBREW                 "ヘブライ-HE"
 #define TR_VOICE_UKRAINIAN              "ウクライナ-UK"
 #define TR_VOICE_KOREAN                 "韓国語"

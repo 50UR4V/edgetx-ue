@@ -67,14 +67,13 @@ InputMixButtonBase::InputMixButtonBase(Window* parent, uint8_t index) :
   setWidth(BTN_W);
   setHeight(ListLineButton::BTN_H);
   padAll(PAD_ZERO);
+
+  onClosing([=]() {
+    if (fm_buffer) free(fm_buffer);
+  });
 }
 
-InputMixButtonBase::~InputMixButtonBase()
-{
-  if (fm_buffer) free(fm_buffer);
-}
-
-void InputMixButtonBase::setWeight(gvar_t value, gvar_t min, gvar_t max)
+void InputMixButtonBase::setWeight(const ValueOrSource& value, int16_t min, int16_t max)
 {
   if (!weight) {
     weight = etx_label_create(lvobj);
@@ -93,7 +92,7 @@ void InputMixButtonBase::setWeight(gvar_t value, gvar_t min, gvar_t max)
   lv_label_set_text(weight, s);
 }
 
-void InputMixButtonBase::setSource(mixsrc_t idx)
+void InputMixButtonBase::setSource(const SourceRef& ref)
 {
   if (!source) {
     source = etx_label_create(lvobj);
@@ -102,7 +101,7 @@ void InputMixButtonBase::setSource(mixsrc_t idx)
     etx_font(source, FONT_XS_INDEX, LV_STATE_USER_1);
   }
 
-  char* s = getSourceString(idx);
+  char* s = getSourceString(ref);
   if (getTextWidth(s, 0, FONT(STD)) > SRC_W)
     lv_obj_add_state(source, LV_STATE_USER_1);
   else
@@ -177,7 +176,7 @@ void InputMixButtonBase::setFlightModes(uint16_t modes)
   const lv_font_t* font = getFont(FONT(XS));
   label_dsc.font = font;
 
-  for (int i = 0; i < MAX_FLIGHT_MODES; i++) {
+  for (int i = 0; i < getFlightModeCount(); i++) {
     char s[] = " ";
     s[0] = '0' + i;
     if (fm_modes & (1 << i)) {
@@ -196,7 +195,7 @@ void InputMixButtonBase::setFlightModes(uint16_t modes)
 void InputMixButtonBase::checkEvents()
 {
   ListLineButton::checkEvents();
-  if (!_deleted) {
+  if (!deleted()) {
     if (fm_canvas) {
       bool chkd = lv_obj_get_state(fm_canvas) & LV_STATE_CHECKED;
       if (chkd != this->checked()) {
@@ -217,6 +216,20 @@ void InputMixButtonBase::updateHeight()
     h += FM_CANVAS_HEIGHT + PAD_TINY;
   setHeight(h);
 #endif
+}
+
+void InputMixButtonBase::swapLvglGroup(InputMixButtonBase* swapWith)
+{
+  // Swap elements (focus + line list)
+  lv_obj_t* obj1 = getLvObj();
+  lv_obj_t* obj2 = swapWith->getLvObj();
+  if (lv_obj_get_parent(obj1) == lv_obj_get_parent(obj2)) {
+    // same input group: swap obj + focus group
+    lv_obj_swap(obj1, obj2);
+  } else {
+    // different input group: swap only focus group
+    lv_group_swap_obj(obj1, obj2);
+  }
 }
 
 static void group_constructor(const lv_obj_class_t* class_p, lv_obj_t* obj)
@@ -242,8 +255,8 @@ static lv_obj_t* group_create(lv_obj_t* parent)
   return etx_create(&group_class, parent);
 }
 
-InputMixGroupBase::InputMixGroupBase(Window* parent, mixsrc_t idx) :
-    Window(parent, rect_t{}, group_create), idx(idx)
+InputMixGroupBase::InputMixGroupBase(Window* parent, const SourceRef& src) :
+    Window(parent, rect_t{}, group_create), srcRef(src)
 {
   setWindowFlag(NO_FOCUS | NO_CLICK);
 
@@ -301,7 +314,7 @@ bool InputMixGroupBase::removeLine(InputMixButtonBase* line)
 
 void InputMixGroupBase::refresh()
 {
-  char* s = getSourceString(idx);
+  char* s = getSourceString(srcRef);
   if (getTextWidth(s, 0, FONT(STD)) > InputMixButtonBase::LN_X - PAD_TINY)
     lv_obj_add_state(label, LV_STATE_USER_1);
   else
@@ -322,11 +335,11 @@ int InputMixGroupBase::getLineNumber(uint8_t index)
   return -1;
 }
 
-InputMixGroupBase* InputMixPageBase::getGroupBySrc(mixsrc_t src)
+InputMixGroupBase* InputMixPageBase::getGroupBySrc(const SourceRef& src)
 {
   auto g = std::find_if(
       groups.begin(), groups.end(),
-      [=](InputMixGroupBase* g) -> bool { return g->getMixSrc() == src; });
+      [=](InputMixGroupBase* g) -> bool { return g->getSourceRef() == src; });
 
   if (g != groups.end()) return *g;
 
@@ -364,7 +377,7 @@ void InputMixPageBase::removeLine(InputMixButtonBase* l)
   }
 }
 
-void InputMixPageBase::addLineButton(mixsrc_t src, uint8_t index)
+void InputMixPageBase::addLineButton(const SourceRef& src, uint8_t index)
 {
   InputMixGroupBase* group_w = getGroupBySrc(src);
   if (!group_w) {
@@ -376,7 +389,7 @@ void InputMixPageBase::addLineButton(mixsrc_t src, uint8_t index)
       auto g_prev = g;
       ++g_prev;
       while (g_prev != groups.rend()) {
-        if ((*g_prev)->getMixSrc() < (*g)->getMixSrc()) break;
+        if ((*g_prev)->getSourceRef() < (*g)->getSourceRef()) break;
         lv_obj_swap((*g)->getLvObj(), (*g_prev)->getLvObj());
         std::swap(*g, *g_prev);
         ++g;

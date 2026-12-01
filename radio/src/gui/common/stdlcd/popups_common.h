@@ -25,10 +25,9 @@
 #include "audio.h"
 #include "lcd.h"
 #include "keys.h"
+#include "popup_sizes.h"
 
-#define POPUP_MENU_MAX_LINES           13
 #define MENU_MAX_DISPLAY_LINES         6
-#define MENU_LINE_LENGTH               (LEN_MODEL_NAME+12)
 
 enum {
   MENU_OFFSET_INTERNAL,
@@ -82,11 +81,14 @@ typedef void (* ProgressHandler)(const char *, const char *, int, int);
 
 #if !defined(GUI)
   #define DISPLAY_WARNING(...)
+  inline void CLEAR_POPUP() { }
   inline void POPUP_WAIT(const char * s, const char * = nullptr) { }
+  inline void POPUP_INFORMATION(const char * s) { }
   inline void POPUP_WARNING(const char *, const char * = nullptr) { }
   inline void POPUP_CONFIRMATION(const char * s, PopupMenuHandler handler) { }
   inline void POPUP_INPUT(const char * s, PopupFunc func) { }
   inline void SET_WARNING_INFO(const char * info, uint8_t length, uint8_t flags) { }
+  inline bool isEventCaughtByPopup() { return false; }
 #else
   #define DISPLAY_WARNING(evt)              (*popupFunc)(evt)
   extern void CLEAR_POPUP();
@@ -108,5 +110,5 @@ extern void POPUP_MENU_TITLE(const char * s);
 extern void POPUP_MENU_START(PopupMenuHandler handler);
 extern void POPUP_MENU_START(PopupMenuHandler handler, int count, ...);
 
-// For compatability with color LCD code base, not (currently) required for B&W
-bool POPUP_WARNING_ON_UI_TASK(const char *, const char * = nullptr);
+// Show the next notice posted by another task (see notices.h)
+void presentNotices();

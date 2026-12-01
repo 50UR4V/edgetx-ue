@@ -60,7 +60,7 @@ void menuModelSensor(event_t event)
   TelemetrySensor * sensor = &g_model.telemetrySensors[s_currIdx];
 
   drawStringWithIndex(strlen(STR_MENUSENSOR)*FW+FW, 0, STR_SENSOR, s_currIdx+1);
-  drawSensorCustomValue(25*FW, 0, s_currIdx, getValue(MIXSRC_FIRST_TELEM+3*s_currIdx));
+  drawSensorCustomValue(25*FW, 0, s_currIdx, getValue(SourceRef_(SOURCE_TYPE_TELEMETRY, 3*s_currIdx)));
   lcdDrawFilledRect(0, 0, LCD_W, FH, SOLID, FILL_WHITE|GREY_DEFAULT);
 
   uint8_t old_editMode = s_editMode;
@@ -193,7 +193,7 @@ void menuModelSensor(event_t event)
         if (sensor->type == TELEM_TYPE_CALCULATED) {
           if (sensor->formula == TELEM_FORMULA_CELL) {
             lcdDrawTextAlignedLeft(y, STR_CELLSENSOR);
-            drawSource(SENSOR_2ND_COLUMN, y, sensor->cell.source ? MIXSRC_FIRST_TELEM+3*(sensor->cell.source-1) : 0, attr);
+            drawSource(SENSOR_2ND_COLUMN, y, sensor->cell.source ? SourceRef_(SOURCE_TYPE_TELEMETRY, (uint16_t)(3*(sensor->cell.source-1))) : SourceRef{}, attr);
             if (attr) {
               sensor->cell.source = checkIncDec(event, sensor->cell.source, 0, MAX_TELEMETRY_SENSORS, EE_MODEL|NO_INCDEC_MARKS, isCellsSensor);
             }
@@ -201,7 +201,7 @@ void menuModelSensor(event_t event)
           }
           else if (sensor->formula == TELEM_FORMULA_DIST) {
             lcdDrawTextAlignedLeft(y, STR_GPSSENSOR);
-            drawSource(SENSOR_2ND_COLUMN, y, sensor->dist.gps ? MIXSRC_FIRST_TELEM+3*(sensor->dist.gps-1) : 0, attr);
+            drawSource(SENSOR_2ND_COLUMN, y, sensor->dist.gps ? SourceRef_(SOURCE_TYPE_TELEMETRY, (uint16_t)(3*(sensor->dist.gps-1))) : SourceRef{}, attr);
             if (attr) {
               sensor->dist.gps = checkIncDec(event, sensor->dist.gps, 0, MAX_TELEMETRY_SENSORS, EE_MODEL|NO_INCDEC_MARKS, isGPSSensor);
             }
@@ -209,7 +209,7 @@ void menuModelSensor(event_t event)
           }
           else if (sensor->formula == TELEM_FORMULA_CONSUMPTION) {
             lcdDrawTextAlignedLeft(y, STR_CURRENTSENSOR);
-            drawSource(SENSOR_2ND_COLUMN, y, sensor->consumption.source ? MIXSRC_FIRST_TELEM+3*(sensor->consumption.source-1) : 0, attr);
+            drawSource(SENSOR_2ND_COLUMN, y, sensor->consumption.source ? SourceRef_(SOURCE_TYPE_TELEMETRY, (uint16_t)(3*(sensor->consumption.source-1))) : SourceRef{}, attr);
             if (attr) {
               sensor->consumption.source = checkIncDec(event, sensor->consumption.source, 0, MAX_TELEMETRY_SENSORS, EE_MODEL|NO_INCDEC_MARKS, isSensorAvailable);
             }
@@ -217,7 +217,7 @@ void menuModelSensor(event_t event)
           }
           else if (sensor->formula == TELEM_FORMULA_TOTALIZE) {
             lcdDrawTextAlignedLeft(y, STR_SOURCE);
-            drawSource(SENSOR_2ND_COLUMN, y, sensor->consumption.source ? MIXSRC_FIRST_TELEM+3*(sensor->consumption.source-1) : 0, attr);
+            drawSource(SENSOR_2ND_COLUMN, y, sensor->consumption.source ? SourceRef_(SOURCE_TYPE_TELEMETRY, (uint16_t)(3*(sensor->consumption.source-1))) : SourceRef{}, attr);
             if (attr) {
               sensor->consumption.source = checkIncDec(event, sensor->consumption.source, 0, MAX_TELEMETRY_SENSORS, EE_MODEL|NO_INCDEC_MARKS, isSensorAvailable);
             }
@@ -256,7 +256,7 @@ void menuModelSensor(event_t event)
           }
           else if (sensor->formula == TELEM_FORMULA_DIST) {
             lcdDrawTextAlignedLeft(y, STR_ALTSENSOR);
-            drawSource(SENSOR_2ND_COLUMN, y, sensor->dist.alt ? MIXSRC_FIRST_TELEM+3*(sensor->dist.alt-1) : 0, attr);
+            drawSource(SENSOR_2ND_COLUMN, y, sensor->dist.alt ? SourceRef_(SOURCE_TYPE_TELEMETRY, (uint16_t)(3*(sensor->dist.alt-1))) : SourceRef{}, attr);
             if (attr) {
               sensor->dist.alt = checkIncDec(event, sensor->dist.alt, 0, MAX_TELEMETRY_SENSORS, EE_MODEL|NO_INCDEC_MARKS, isAltSensor);
             }
@@ -285,15 +285,41 @@ void menuModelSensor(event_t event)
       {
         drawStringWithIndex(0, y, STR_SOURCE, k-SENSOR_FIELD_PARAM1+1);
         int8_t * source = &sensor->calc.sources[k-SENSOR_FIELD_PARAM1];
+#if defined(GVARS)
+        if (attr && modelGVEnabled() && event == EVT_KEY_LONG(KEY_ENTER)) {
+          killEvents(event);
+          s_editMode = !s_editMode;
+          *source = calcSourceIsGVar(*source) ? 0 : calcSourceFromGVar(0, false);
+          storageDirty(EE_MODEL);
+        }
+        if (calcSourceIsGVar(*source)) {
+          bool negative = *source < 0;
+          int8_t idx = calcSourceGVarIndex(*source);
+          if (negative) idx = -idx - 1;
+          if (attr) {
+            CHECK_INCDEC_MODELVAR(event, idx, -MAX_GVARS, MAX_GVARS-1);
+            negative = idx < 0;
+            *source = calcSourceFromGVar(negative ? -idx - 1 : idx, negative);
+          }
+          if (negative && sensor->formula == TELEM_FORMULA_MULTIPLY) {
+            lcdDrawChar(SENSOR_2ND_COLUMN, y, '/', attr);
+            drawGVarName(lcdNextPos, y, -idx - 1, attr);
+          }
+          else {
+            drawGVarName(SENSOR_2ND_COLUMN, y, idx, attr);
+          }
+          break;
+        }
+#endif
         if (attr) {
           *source = checkIncDec(event, *source, -MAX_TELEMETRY_SENSORS, MAX_TELEMETRY_SENSORS, EE_MODEL|NO_INCDEC_MARKS, isSensorAvailable);
         }
         if (*source < 0) {
           lcdDrawChar(SENSOR_2ND_COLUMN, y, '-', attr);
-          drawSource(lcdNextPos, y, MIXSRC_FIRST_TELEM+3*(-1-*source), attr);
+          drawSource(lcdNextPos, y, SourceRef_(SOURCE_TYPE_TELEMETRY, (uint16_t)(3*(-1-*source))), attr);
         }
         else {
-          drawSource(SENSOR_2ND_COLUMN, y, *source ? MIXSRC_FIRST_TELEM+3*(*source-1) : 0, attr);
+          drawSource(SENSOR_2ND_COLUMN, y, *source ? SourceRef_(SOURCE_TYPE_TELEMETRY, (uint16_t)(3*(*source-1))) : SourceRef{}, attr);
         }
         break;
       }

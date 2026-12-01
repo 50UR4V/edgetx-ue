@@ -1,0 +1,2 @@
+UltraEdge firmware source: UltraEdge-3.x 109f0b584bcff59297150f69891661915bb98839 (2026-11-29)
+Exported 2026-12-01 11:42:20 by firmware/v5/export-3x.sh

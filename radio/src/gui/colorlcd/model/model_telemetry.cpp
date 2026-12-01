@@ -226,7 +226,7 @@ class SensorButton : public ListLineButton
   lv_obj_t* numLabel = nullptr;
   lv_obj_t* idLabel = nullptr;
   lv_obj_t* valLabel = nullptr;
-  lv_obj_t* fresh = nullptr;
+  DotIcon* fresh = nullptr;
   uint32_t lastRefresh = 0;
   std::string valString;
 
@@ -275,11 +275,8 @@ class SensorButton : public ListLineButton
     lv_obj_t* nm = tsStyle.newName(lvobj, s);
     lv_obj_set_pos(nm, TSStyle::NUM_W + PAD_SMALL, PAD_MEDIUM/2);
 
-    auto mask = getBuiltinIcon(ICON_DOT);
-    fresh = lv_canvas_create(lvobj);
-    lv_obj_set_pos(fresh, TSStyle::NUM_W + TSStyle::NAME_W + PAD_MEDIUM, PAD_LARGE);
-    lv_canvas_set_buffer(fresh, (void*)mask->data, mask->width, mask->height, LV_IMG_CF_ALPHA_8BIT);
-    lv_obj_add_flag(fresh, LV_OBJ_FLAG_HIDDEN);
+    fresh = new DotIcon(this, TSStyle::NUM_W + TSStyle::NAME_W + PAD_MEDIUM, PAD_LARGE, COLOR_THEME_PRIMARY1_INDEX);
+    fresh->hide();
 
     valLabel = tsStyle.newValue(lvobj);
     lv_obj_set_pos(valLabel, TSStyle::NUM_W + TSStyle::NAME_W + PAD_LARGE * 3, PAD_MEDIUM/2);
@@ -297,10 +294,7 @@ class SensorButton : public ListLineButton
     if (showId != g_model.showInstanceIds) setNumIdState();
 
     // Draw a 'fresh' marker
-    if (telemetryItems[index].isFresh())
-      lv_obj_clear_flag(fresh, LV_OBJ_FLAG_HIDDEN);
-    else
-      lv_obj_add_flag(fresh, LV_OBJ_FLAG_HIDDEN);
+    fresh->show(telemetryItems[index].isFresh());
 
     uint32_t now = lv_tick_get();
     TelemetryItem& telemetryItem = telemetryItems[index];
@@ -316,7 +310,7 @@ class SensorButton : public ListLineButton
       if (telemetryItem.isAvailable()) {
         isOld = telemetryItem.isOld();
         s = getSensorCustomValue(
-            index, getValue(MIXSRC_FIRST_TELEM + 3 * index), LEFT);
+            index, getValue(SourceRef_(SOURCE_TYPE_TELEMETRY, 3 * index)), LEFT);
       } else {
         s = "---";
       }
@@ -339,22 +333,91 @@ class SensorSourceChoice : public SourceChoice
  public:
   SensorSourceChoice(Window* window, const rect_t& rect, uint8_t* source,
                      IsValueAvailable isValueAvailable) :
-      SourceChoice(window, rect, MIXSRC_NONE, MIXSRC_LAST_TELEM,
-                   GET_DEFAULT(*source ? MIXSRC_FIRST_TELEM + 3 * (*source - 1)
-                                       : MIXSRC_NONE),
-                   [=](uint16_t newValue) {
-                     *source = newValue == MIXSRC_NONE
-                                   ? 0
-                                   : (newValue - MIXSRC_FIRST_TELEM) / 3 + 1;
+      SourceChoice(window, rect,
+                   [=]() -> SourceRef {
+                     if (*source == 0)
+                       return SourceRef_(SOURCE_TYPE_NONE, 0);
+                     return SourceRef_(SOURCE_TYPE_TELEMETRY,
+                                     (uint16_t)((*source - 1) * 3));
+                   },
+                   [=](SourceRef ref) {
+                     if (ref.type == SOURCE_TYPE_NONE)
+                       *source = 0;
+                     else
+                       *source = ref.index / 3 + 1;
                      SET_DIRTY();
                    })
   {
-    setAvailableHandler([=](int16_t value) {
-      if (value == MIXSRC_NONE) return true;
-      if (value < MIXSRC_FIRST_TELEM) return false;
-      auto qr = div(value - MIXSRC_FIRST_TELEM, 3);
-      return qr.rem == 0 && isValueAvailable(qr.quot + 1);
+    setAvailableHandler([=](SourceRef ref) {
+      if (ref.type == SOURCE_TYPE_NONE) return true;
+      if (ref.type != SOURCE_TYPE_TELEMETRY) return false;
+      return ref.index % 3 == 0 && isValueAvailable(ref.index / 3 + 1);
     });
+  }
+};
+
+// Calculated sensor source: sensor or GVar, either may be inverted
+// (an inverted GVar divides for the multiply formula)
+class CalcSourceChoice : public SourceChoice
+{
+ public:
+  CalcSourceChoice(Window* window, const rect_t& rect,
+                   TelemetrySensor* sensor, uint8_t idx) :
+      SourceChoice(
+          window, rect,
+          [=]() { return toSourceRef(sensor->calc.sources[idx]); },
+          [=](SourceRef ref) {
+            sensor->calc.sources[idx] = fromSourceRef(ref);
+            SET_DIRTY();
+          },
+          true)
+  {
+    setAvailableHandler([=](SourceRef ref) {
+      if (ref.isNone()) return true;
+#if defined(GVARS)
+      if (ref.type == SOURCE_TYPE_GVAR) return modelGVEnabled();
+#endif
+      if (ref.type != SOURCE_TYPE_TELEMETRY) return false;
+      auto qr = div((int)ref.index, 3);
+      return qr.rem == 0 && isSensorAvailable(qr.quot + 1);
+    });
+
+    setTextHandler([=](int value) -> std::string {
+      SourceRef ref = toSourceRef(sensor->calc.sources[idx]);
+      if (inMenu && value >= 0 && value < (int)entries.size()) {
+        ref = entries[value];
+        if (inverted) ref.flags |= SOURCE_FLAG_INVERTED;
+      }
+      if (ref.isInverted() && sensor->formula == TELEM_FORMULA_MULTIPLY &&
+          ref.type == SOURCE_TYPE_GVAR) {
+        ref.flags &= ~SOURCE_FLAG_INVERTED;
+        return std::string("/") + getSourceString(ref);
+      }
+      return std::string(getSourceString(ref));
+    });
+  }
+
+ protected:
+  static SourceRef toSourceRef(int8_t source)
+  {
+    if (source == 0) return {};
+    uint8_t flags = source < 0 ? SOURCE_FLAG_INVERTED : 0;
+    if (calcSourceIsGVar(source))
+      return SourceRef_(SOURCE_TYPE_GVAR, calcSourceGVarIndex(source), flags);
+    return SourceRef_(SOURCE_TYPE_TELEMETRY, (uint16_t)(3 * (abs(source) - 1)),
+                      flags);
+  }
+
+  static int8_t fromSourceRef(const SourceRef& ref)
+  {
+    bool negative = ref.isInverted();
+    if (ref.type == SOURCE_TYPE_GVAR)
+      return calcSourceFromGVar(ref.index, negative);
+    if (ref.type == SOURCE_TYPE_TELEMETRY) {
+      int8_t sensor = ref.index / 3 + 1;
+      return negative ? -sensor : sensor;
+    }
+    return 0;
   }
 };
 
@@ -430,7 +493,7 @@ class SensorEditWindow : public SubPage
         std::string title2 =
             STR_SENSOR + std::to_string(index + 1) + " = " +
             getSensorCustomValue(
-                index, getValue(MIXSRC_FIRST_TELEM + 3 * index), LEFT);
+                index, getValue(SourceRef_(SOURCE_TYPE_TELEMETRY, 3 * index)), LEFT);
         headerValue->setText(title2);
       } else {
         headerValue->setText(STR_SENSOR + std::to_string(index + 1) + " = " +
@@ -643,9 +706,7 @@ class SensorEditWindow : public SubPage
     std::string s(STR_SOURCE);
 
     paramLines[P_CALC0] = setupLine((s + std::to_string(1)).c_str(), [=](Window* parent, coord_t x, coord_t y) {
-          new SensorSourceChoice(parent, {x, y, 0, 0},
-                                (uint8_t*)&sensor->calc.sources[0],
-                                isSensorAvailable);
+          new CalcSourceChoice(parent, {x, y, 0, 0}, sensor, 0);
         });
 
     paramLines[P_BLADES] = setupLine(STR_BLADES, [=](Window* parent, coord_t x, coord_t y) {
@@ -686,9 +747,7 @@ class SensorEditWindow : public SubPage
         });
 
     paramLines[P_CALC1] = setupLine((s + std::to_string(2)).c_str(), [=](Window* parent, coord_t x, coord_t y) {
-          new SensorSourceChoice(parent, {x, y, 0, 0},
-                                (uint8_t*)&sensor->calc.sources[1],
-                                isSensorAvailable);
+          new CalcSourceChoice(parent, {x, y, 0, 0}, sensor, 1);
         });
 
     paramLines[P_MULT] = setupLine(STR_MULTIPLIER, [=](Window* parent, coord_t x, coord_t y) {
@@ -704,15 +763,11 @@ class SensorEditWindow : public SubPage
         });
 
     paramLines[P_CALC2] = setupLine((s + std::to_string(3)).c_str(), [=](Window* parent, coord_t x, coord_t y) {
-          new SensorSourceChoice(parent, {x, y, 0, 0},
-                                (uint8_t*)&sensor->calc.sources[2],
-                                isSensorAvailable);
+          new CalcSourceChoice(parent, {x, y, 0, 0}, sensor, 2);
         });
 
     paramLines[P_CALC3] = setupLine((s + std::to_string(4)).c_str(), [=](Window* parent, coord_t x, coord_t y) {
-          new SensorSourceChoice(parent, {x, y, 0, 0},
-                                (uint8_t*)&sensor->calc.sources[3],
-                                isSensorAvailable);
+          new CalcSourceChoice(parent, {x, y, 0, 0}, sensor, 3);
         });
 
     paramLines[P_AUTOOFFSET] = setupLine(STR_AUTOOFFSET, [=](Window* parent, coord_t x, coord_t y) {
@@ -784,7 +839,7 @@ void ModelTelemetryPage::editSensor(uint8_t index)
 {
   lastKnownIndex = -1;
   Window* editWindow = new SensorEditWindow(index);
-  editWindow->setCloseHandler([=]() { buildSensorList(index); });
+  editWindow->onClosing([=]() { buildSensorList(index); });
 }
 
 void ModelTelemetryPage::buildSensorList(int8_t focusSensorIndex)
@@ -973,19 +1028,24 @@ void ModelTelemetryPage::build(Window* window)
   line->padLeft(PAD_LARGE);
   new StaticText(line, rect_t{}, STR_SOURCE);
   auto choice = new SourceChoice(
-      line, rect_t{}, MIXSRC_NONE, MIXSRC_LAST_TELEM,
-      GET_DEFAULT(g_model.varioData.source
-                      ? MIXSRC_FIRST_TELEM + 3 * (g_model.varioData.source - 1)
-                      : MIXSRC_NONE),
-      SET_VALUE(g_model.varioData.source,
-                newValue == MIXSRC_NONE
-                    ? 0
-                    : (newValue - MIXSRC_FIRST_TELEM) / 3 + 1));
-  choice->setAvailableHandler([=](int16_t value) {
-    if (value == MIXSRC_NONE) return true;
-    if (value < MIXSRC_FIRST_TELEM) return false;
-    auto qr = div(value - MIXSRC_FIRST_TELEM, 3);
-    return qr.rem == 0 && isVarioSensorAvailable(qr.quot + 1);
+      line, rect_t{},
+      [=]() -> SourceRef {
+        if (g_model.varioData.source == 0)
+          return SourceRef_(SOURCE_TYPE_NONE, 0);
+        return SourceRef_(SOURCE_TYPE_TELEMETRY,
+                        (uint16_t)((g_model.varioData.source - 1) * 3));
+      },
+      [=](SourceRef ref) {
+        if (ref.type == SOURCE_TYPE_NONE)
+          g_model.varioData.source = 0;
+        else
+          g_model.varioData.source = ref.index / 3 + 1;
+        SET_DIRTY();
+      });
+  choice->setAvailableHandler([=](SourceRef ref) {
+    if (ref.type == SOURCE_TYPE_NONE) return true;
+    if (ref.type != SOURCE_TYPE_TELEMETRY) return false;
+    return ref.index % 3 == 0 && isVarioSensorAvailable(ref.index / 3 + 1);
   });
 
   line = window->newLine(grid5);

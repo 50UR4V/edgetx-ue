@@ -44,3 +44,18 @@ target_compile_options(gtests-radio PRIVATE ${SIMU_SRC_OPTIONS})
 
 target_link_libraries(gtests-radio gtests-radio-lib)
 message(STATUS "Added optional gtests target")
+
+# End-to-end runtime tests: the whole firmware booted in the simulator library,
+# one scenario per process (see tests/e2e/e2e_main.cpp).
+file(GLOB E2E_SRC_FILES ${RADIO_SRC_DIR}/tests/e2e/*.cpp
+  CONFIGURE_DEPENDS "${RADIO_SRC_DIR}/tests/e2e/*.cpp")
+add_executable(e2e-radio EXCLUDE_FROM_ALL ${E2E_SRC_FILES} ${SIMU_SRC})
+target_compile_options(e2e-radio PRIVATE ${SIMU_SRC_OPTIONS})
+target_include_directories(e2e-radio PRIVATE ${RADIO_SRC_DIR}/targets/simu)
+# Leave out what nothing reaches, as the firmware link does: a GUI=NO build
+# still compiles helper files with functions that only a GUI would call.
+if(APPLE)
+  target_link_options(e2e-radio PRIVATE -Wl,-dead_strip)
+else()
+  target_link_options(e2e-radio PRIVATE -Wl,--gc-sections)
+endif()

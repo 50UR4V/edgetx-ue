@@ -173,4 +173,25 @@ struct ModelScan {
   bool takesBay(bool internalSharesSport) const { return ext || trainer || (internalSharesSport && intXjt); }
 };
 
+// R-BAY-EXT-RF-OFF (owner 2026-11-22/23): choosing BLE bay while the model's External RF has the bay, and leaving it.
+// Entering: the External RF is set to None after the pilot agrees (colour: a dialog) or with a notice (companion UI:
+// no menus to ask in), its setup kept aside for this model; never while the model may be live (a receiver linked, bind,
+// range). Leaving for USB or BLE AUX: the kept setup goes back, asked on colour, without asking (notice) on companion
+// radios; only when the External RF is still None (anything else means the pilot set it since: the copy is dropped)
+// and the model isn't live. The internal module and a bay trainer are never touched.
+enum BayRf : uint8_t { RF_NOTHING = 0, RF_ASK_OFF, RF_AUTO_OFF, RF_REFUSE_LIVE, RF_ASK_RESTORE, RF_AUTO_RESTORE, RF_DROP_COPY };
+inline uint8_t bayRfOnEnter(bool extSet, bool live, bool companionUi)
+{
+  if (!extSet) return RF_NOTHING;
+  if (live) return RF_REFUSE_LIVE;
+  return companionUi ? RF_AUTO_OFF : RF_ASK_OFF;
+}
+inline uint8_t bayRfOnLeave(bool copyForThisModel, bool extNone, bool live, bool companionUi)
+{
+  if (!copyForThisModel) return RF_NOTHING;
+  if (!extNone) return RF_DROP_COPY;   // the pilot set the External RF since: the kept copy is stale
+  if (live) return RF_NOTHING;          // keep the copy; offered again on the next leave
+  return companionUi ? RF_AUTO_RESTORE : RF_ASK_RESTORE;
+}
+
 }  // namespace uebay

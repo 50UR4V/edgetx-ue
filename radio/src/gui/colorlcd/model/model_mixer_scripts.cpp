@@ -46,7 +46,9 @@ static const lv_coord_t e_col_dsc[] = {LV_GRID_FR(5), LV_GRID_FR(4),
 #endif
 
 // Line button grid
-static const lv_coord_t b_col_dsc[] = {40, 84, 84, LV_GRID_FR(1),
+static LAYOUT_VAL_SCALED(B_W1, 40)
+static LAYOUT_VAL_SCALED(B_W2, 84)
+static const lv_coord_t b_col_dsc[] = {B_W1, B_W2, B_W2, LV_GRID_FR(1),
                                        LV_GRID_TEMPLATE_LAST};
 
 static const lv_coord_t row_dsc[] = {LV_GRID_CONTENT, LV_GRID_TEMPLATE_LAST};
@@ -131,8 +133,9 @@ class ScriptEditWindow : public Page
                           GET_SET_WITH_OFFSET(sd->inputs[i].value, si.def)))
               ->setDefault(si.def);
         } else {
-          new SourceChoice(line, rect_t{}, 0, MIXSRC_LAST_TELEM,
-                           GET_SET_DEFAULT(sd->inputs[i].source));
+          new SourceChoice(line, rect_t{},
+                           [=]() { return sd->inputs[i].source; },
+                           [=](SourceRef ref) { sd->inputs[i].source = ref; SET_DIRTY(); });
         }
       }
     }
@@ -147,7 +150,7 @@ class ScriptEditWindow : public Page
         auto lbl = new DynamicText(
             line, rect_t{},
             [=]() {
-              char* s = getSourceString(MIXSRC_FIRST_LUA + (idx * MAX_SCRIPT_OUTPUTS) + i);
+              char* s = getSourceString(SourceRef_(SOURCE_TYPE_LUA, (uint16_t)(idx * MAX_SCRIPT_OUTPUTS + i)));
               return std::string(s);
             });
         lbl->padLeft(PAD_LARGE);
@@ -306,5 +309,5 @@ void ModelMixerScriptsPage::build(Window* window, int8_t focusIdx)
 void ModelMixerScriptsPage::editLine(Window* window, uint8_t idx)
 {
   Window* editWindow = new ScriptEditWindow(idx);
-  editWindow->setCloseHandler([=]() { rebuild(window, idx); });
+  editWindow->onClosing([=]() { rebuild(window, idx); });
 }

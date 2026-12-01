@@ -87,17 +87,15 @@ int32_t gvValDisplay(int32_t val)
   return val;
 }
 
-int32_t gvValEdit(const char* title, int32_t val, int32_t offset, int min, int max, coord_t y, uint8_t attr, event_t event, bool active, LcdFlags flags)
+ValueOrSource gvValEdit(const char* title, ValueOrSource val, int32_t offset, int min, int max, coord_t y, uint8_t attr, event_t event, bool active, LcdFlags flags)
 {
   lcdDrawText(0, y, title, flags);
-  if (GV_IS_GV_VALUE(val) || (attr && event == EVT_KEY_LONG(KEY_ENTER))) {
-    if (event == EVT_KEY_LONG(KEY_ENTER))
-      killEvents(event);
-    return GVAR_MENU_ITEM(LIMITS_ONE_2ND_COLUMN, y, val, -LIMIT_EXT_MAX, LIMIT_EXT_MAX, attr|PREC1|flags, 0, event);
-  }
-  lcdDrawNumber(LIMITS_ONE_2ND_COLUMN, y, gvValDisplay(val - offset), attr|PREC1|flags);
+  if (editLimitNumSource(LIMITS_ONE_2ND_COLUMN, y, val, attr | flags, event))
+    return val;
+
+  lcdDrawNumber(LIMITS_ONE_2ND_COLUMN, y, gvValDisplay(val.value - offset), attr|PREC1|flags);
   if (active) {
-    return offset + checkIncDec(event, val - offset, min, max, EE_MODEL, nullptr, stops1000);
+    val.setNumeric(offset + checkIncDec(event, val.value - offset, min, max, EE_MODEL, nullptr, stops1000));
   }
   return val;
 }
@@ -188,9 +186,9 @@ void onLimitsMenu(const char *result)
   s_currIdx = menuVerticalPosition - HEADER_LINE;
   if (result == STR_RESET) {
     LimitData *ld = limitAddress(s_currIdx);
-    ld->min = 0;
-    ld->max = 0;
-    ld->offset = 0;
+    ld->min.clear();
+    ld->max.clear();
+    ld->offset.clear();
     ld->ppmCenter = 0;
     ld->revert = false;
     ld->curve = 0;
@@ -270,45 +268,45 @@ void menuModelLimits(event_t event)
 
     for (uint8_t j=0; j<ITEM_OUTPUTS_COUNT; j++) {
       switch (j) {
-        case ITEM_OUTPUTS_OFFSET:
-#if defined(GVARS)
-          if (GV_IS_GV_VALUE(ld->offset)) {
-            drawGVarName(LIMITS_OFFSET_POS, y, ld->offset, attr|PREC1|RIGHT);
+        case ITEM_OUTPUTS_OFFSET: {
+          const ValueOrSource& v = ld->offset;
+          if (v.isSource) {
+            drawSource(LIMITS_OFFSET_POS, y, v.toSourceRef(), RIGHT);
             break;
           }
-#endif
-          lcdDrawNumber(LIMITS_OFFSET_POS, y, gvValDisplay(ld->offset), PREC1|RIGHT);
+          lcdDrawNumber(LIMITS_OFFSET_POS, y, gvValDisplay(v.value), PREC1|RIGHT);
           break;
+        }
 
-        case ITEM_OUTPUTS_MIN:
-#if defined(GVARS)
-          if (GV_IS_GV_VALUE(ld->min)) {
-            drawGVarName(limitsMinPos, y, ld->min, attr|PREC1|RIGHT);
+        case ITEM_OUTPUTS_MIN: {
+          const ValueOrSource& v = ld->min;
+          if (v.isSource) {
+            drawSource(limitsMinPos, y, v.toSourceRef(), RIGHT);
             break;
           }
-#endif
-          if (ld->min <= precThreshold) {
-            lcdDrawNumber(limitsMinPos, y, gvValDisplay(ld->min-LIMITS_MIN_MAX_OFFSET)/10, RIGHT);
+          if (v.value <= precThreshold) {
+            lcdDrawNumber(limitsMinPos, y, gvValDisplay(v.value-LIMITS_MIN_MAX_OFFSET)/10, RIGHT);
           }
           else {
-            lcdDrawNumber(limitsMinPos, y, gvValDisplay(ld->min-LIMITS_MIN_MAX_OFFSET), PREC1|RIGHT);
+            lcdDrawNumber(limitsMinPos, y, gvValDisplay(v.value-LIMITS_MIN_MAX_OFFSET), PREC1|RIGHT);
           }
           break;
+        }
 
-        case ITEM_OUTPUTS_MAX:
-#if defined(GVARS)
-          if (GV_IS_GV_VALUE(ld->max)) {
-            drawGVarName(LIMITS_MAX_POS, y, ld->max, attr|PREC1|RIGHT);
+        case ITEM_OUTPUTS_MAX: {
+          const ValueOrSource& v = ld->max;
+          if (v.isSource) {
+            drawSource(LIMITS_MAX_POS, y, v.toSourceRef(), RIGHT);
             break;
           }
-#endif
-          if (ld->max >= -precThreshold) {
-            lcdDrawNumber(LIMITS_MAX_POS, y, gvValDisplay(ld->max+LIMITS_MIN_MAX_OFFSET)/10, RIGHT);
+          if (v.value >= -precThreshold) {
+            lcdDrawNumber(LIMITS_MAX_POS, y, gvValDisplay(v.value+LIMITS_MIN_MAX_OFFSET)/10, RIGHT);
           }
           else {
-            lcdDrawNumber(LIMITS_MAX_POS, y, gvValDisplay(ld->max+LIMITS_MIN_MAX_OFFSET), PREC1|RIGHT);
+            lcdDrawNumber(LIMITS_MAX_POS, y, gvValDisplay(v.value+LIMITS_MIN_MAX_OFFSET), PREC1|RIGHT);
           }
           break;
+        }
 
         case ITEM_OUTPUTS_DIRECTION:
           lcdDrawChar(LIMITS_REVERT_POS, y, ld->revert ? 127 : 126, 0);

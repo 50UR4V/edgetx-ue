@@ -327,6 +327,15 @@ FRESULT f_close(FIL* fil)
   return FR_OK;
 }
 
+FRESULT f_sync(FIL* fil)
+{
+  if (fil && fil->obj.fs) {
+    _simu_FIL* sf = reinterpret_cast<_simu_FIL*>(fil->obj.fs);
+    if (sf->stream && sf->stream->is_open()) sf->stream->flush();
+  }
+  return FR_OK;
+}
+
 FRESULT f_read(FIL* fil, void* data, UINT size, UINT* read)
 {
   *read = 0;
@@ -366,7 +375,7 @@ FRESULT f_write(FIL* fil, const void* data, UINT size, UINT* written)
   return FR_OK;
 }
 
-FRESULT f_lseek(FIL* fil, DWORD offset)
+FRESULT f_lseek(FIL* fil, FSIZE_t offset)
 {
   if (fil && fil->obj.fs) {
     _simu_FIL* sf = reinterpret_cast<_simu_FIL*>(fil->obj.fs);

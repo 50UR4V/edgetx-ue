@@ -31,48 +31,9 @@
 #include "mixes.h"
 #include "toggleswitch.h"
 
+// Defined in curves.cpp
+
 #define SET_DIRTY()     storageDirty(EE_MODEL)
-
-class MPlexIcon : public Window
-{
- public:
-  MPlexIcon(Window* parent, uint8_t index) :
-    Window(parent, {0, 0, MPLEX_ICON_W, MPLEX_ICON_H}),
-    index(index)
-    {
-    }
-
-  void refresh()
-  {
-    MixData* mix = mixAddress(index);
-    EdgeTxIcon n = ICON_MPLEX_ADD;
-    if (mix->mltpx == MLTPX_MUL) {
-      n = ICON_MPLEX_MULTIPLY;
-    } else if (mix->mltpx == MLTPX_REPL) {
-      n = ICON_MPLEX_REPLACE;
-    }
-
-    if (!icon) {
-      icon = new StaticIcon(this, 0, 0, n, COLOR_THEME_SECONDARY1_INDEX);
-      icon->center(width(), height());
-    }
-
-    icon->show(lv_obj_get_index(lvobj) != 0);
-    icon->setIcon(n);
-  }
-
-  void setIndex(uint8_t i)
-  {
-    index = i;
-  }
-
-  static LAYOUT_VAL_SCALED(MPLEX_ICON_W, 25)
-  static LAYOUT_VAL_SCALED(MPLEX_ICON_H, 29)
-
- protected:
-  uint8_t index;
-  StaticIcon* icon = nullptr;
-};
 
 class MixLineButton : public InputMixButtonBase
 {
@@ -80,19 +41,19 @@ class MixLineButton : public InputMixButtonBase
   MixLineButton(Window* parent, uint8_t index) :
     InputMixButtonBase(parent, index)
   {
-    mplex = new MPlexIcon(parent, index);
+    // Allow multiplex icon to render outside this window
+    lv_obj_add_flag(lvobj, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
 
     delayLoad();
   }
 
-  void deleteLater() override
-  {
-    if (mplex) mplex->deleteLater();
-    InputMixButtonBase::deleteLater();
-  }
-
   void delayedInit() override
   {
+    // Add multiplex icon
+    mplex = new StaticIcon(this, 0, 0, ICON_MPLEX_ADD, COLOR_THEME_SECONDARY1_INDEX);
+    // Position multiplex icon to the left of the parent mix line
+    mplex->setPos(-mplex->width() - PAD_MEDIUM, PAD_SMALL);
+
     refresh();
     ((InputMixGroupBase*)parent)->adjustHeight();
   }
@@ -101,7 +62,7 @@ class MixLineButton : public InputMixButtonBase
   {
     check(isActive());
 
-    const MixData& line = g_model.mixData[index];
+    const MixData& line = *mixAddress(index);
     setWeight(line.weight, MIX_WEIGHT_MIN, MIX_WEIGHT_MAX);
     setSource(line.srcRaw);
 
@@ -113,82 +74,56 @@ class MixLineButton : public InputMixButtonBase
       s = strAppend(s, line.name, LEN_EXPOMIX_NAME);
     }
 
-    if (line.swtch) {
+    if (!line.swtch.isNone()) {
       if (tmp_str[0]) s = strAppend(s, " ");
       char* sw_pos = getSwitchPositionName(line.swtch);
       s = strAppend(s, sw_pos);
     }
 
-    if (line.curve.value != 0) {
+    if (line.curve.value.numericValue() != 0 || line.curve.value.isSource) {
       if (tmp_str[0]) s = strAppend(s, " ");
       getCurveRefString(s, sizeof(tmp_str) - (s - tmp_str), line.curve);
     }
 
     setOpts(tmp_str);
 
-    mplex->refresh();
+    if (mplex)
+       mplex->setIcon((EdgeTxIcon)(ICON_MPLEX_ADD + line.mltpx));
 
     setFlightModes(line.flightModes);
-  }
-
-  void setIndex(uint8_t i) override
-  {
-    ListLineButton::setIndex(i);
-    mplex->setIndex(i);
   }
 
   void updatePos(coord_t x, coord_t y) override
   {
     setPos(x, y);
-    mplex->setPos(x - MPLEX_XO, y);
-    mplex->show(y > ListLineButton::BTN_H);
-  }
-
-  lv_obj_t* mplexLvObj() const { return mplex->getLvObj(); }
-
-  void swapLvglGroup(InputMixButtonBase* line2) override
-  {
-    MixLineButton* swapWith = (MixLineButton*)line2;
-
-    // Swap elements (focus + line list)
-    lv_obj_t* obj1 = getLvObj();
-    lv_obj_t* obj2 = swapWith->getLvObj();
-    if (lv_obj_get_parent(obj1) == lv_obj_get_parent(obj2)) {
-      // same input group: swap obj + focus group
-      lv_obj_swap(obj1, obj2);
-      lv_obj_swap(mplexLvObj(), swapWith->mplexLvObj());
-    } else {
-      // different input group: swap only focus group
-      lv_group_swap_obj(obj1, obj2);
-      lv_group_swap_obj(mplexLvObj(), swapWith->mplexLvObj());
-    }
+    // Don't show multiplex icon for first line
+    if (mplex)
+      mplex->show(y > ListLineButton::BTN_H);
   }
 
   bool isActive() const override { return isMixActive(index); }
 
-  static LAYOUT_VAL_SCALED(MPLEX_XO, 28)
-
  protected:
-  MPlexIcon* mplex = nullptr;
+  StaticIcon* mplex = nullptr;
 };
 
 class MixGroup : public InputMixGroupBase
 {
  public:
-  MixGroup(Window* parent, mixsrc_t idx) :
-    InputMixGroupBase(parent, idx)
+  MixGroup(Window* parent, const SourceRef& src) :
+    InputMixGroupBase(parent, src)
   {
     adjustHeight();
 
     lv_obj_set_pos(label, PAD_TINY, -1);
 
     lv_obj_t* chText = nullptr;
-    if (idx >= MIXSRC_FIRST_CH && idx <= MIXSRC_LAST_CH &&
-        g_model.limitData[idx - MIXSRC_FIRST_CH].name[0] != '\0') {
+    if (srcRef.type == SOURCE_TYPE_CHANNEL &&
+        g_model.limitData[srcRef.index].name[0] != '\0') {
       chText = etx_label_create(lvobj, FONT_XS_INDEX);
       char chanStr[10];
       char* s = strAppend(chanStr, STR_CH);
-      strAppendUnsigned(s, idx - MIXSRC_FIRST_CH + 1);
+      strAppendUnsigned(s, srcRef.index + 1);
       lv_label_set_text(chText, chanStr);
       lv_obj_set_pos(chText, PAD_TINY, CHNUM_Y-1);
     }
@@ -199,7 +134,7 @@ class MixGroup : public InputMixGroupBase
   void enableMixerMonitor()
   {
     if (!monitor)
-      monitor = new MixerChannelBar(this, {ListLineButton::GRP_W - CHBAR_W - PAD_LARGE, 1, CHBAR_W, CHBAR_H}, idx - MIXSRC_FIRST_CH);
+      monitor = new MixerChannelBar(this, {ListLineButton::GRP_W - CHBAR_W - PAD_LARGE, 1, CHBAR_W, CHBAR_H}, srcRef.index);
     monitorVisible = true;
     monitor->show();
     adjustHeight();
@@ -232,7 +167,8 @@ ModelMixesPage::ModelMixesPage(const PageDef& pageDef) : InputMixPageBase(pageDe
 
 bool ModelMixesPage::reachMixesLimit()
 {
-  if (getMixCount() >= MAX_MIXERS) {
+  if (getMixCount() >= MAX_MIXERS_HARD ||
+      g_modelArena.freeBytes() < sizeof(MixData)) {
     new MessageDialog(STR_WARNING, STR_NOFREEMIXER);
     return true;
   }
@@ -245,10 +181,10 @@ InputMixGroupBase* ModelMixesPage::getGroupByIndex(uint8_t index)
   if (is_memclear(mix, sizeof(MixData))) return nullptr;
 
   int ch = mix->destCh;
-  return getGroupBySrc(MIXSRC_FIRST_CH + ch);
+  return getGroupBySrc(SourceRef_(SOURCE_TYPE_CHANNEL, (uint16_t)ch));
 }
 
-InputMixGroupBase* ModelMixesPage::createGroup(Window* form, mixsrc_t src)
+InputMixGroupBase* ModelMixesPage::createGroup(Window* form, const SourceRef& src)
 {
   auto group = new MixGroup(form, src);
   if (showMonitors) group->enableMixerMonitor();
@@ -262,7 +198,7 @@ InputMixButtonBase* ModelMixesPage::createLineButton(InputMixGroupBase *group, u
   lines.emplace_back(button);
   group->addLine(button);
 
-  uint8_t ch = group->getMixSrc() - MIXSRC_FIRST_CH;
+  uint8_t ch = group->getSourceRef().index;
   button->setPressHandler([=]() -> uint8_t {
     Menu *menu = new Menu();
     menu->addLine(STR_EDIT, [=]() {
@@ -313,7 +249,7 @@ void ModelMixesPage::addLineButton(uint8_t index)
   if (is_memclear(mix, sizeof(MixData))) return;
   int channel = mix->destCh;
 
-  InputMixPageBase::addLineButton(MIXSRC_FIRST_CH + channel, index);
+  InputMixPageBase::addLineButton(SourceRef_(SOURCE_TYPE_CHANNEL, (uint16_t)channel), index);
 }
 
 void ModelMixesPage::newMix()
@@ -335,7 +271,7 @@ void ModelMixesPage::newMix()
         skip_mix = (ch == 0 && is_memclear(line, sizeof(MixData)));
       }
     } else {
-      std::string ch_name(getSourceString(MIXSRC_FIRST_CH + ch));
+      std::string ch_name(getSourceString(SourceRef_(SOURCE_TYPE_CHANNEL, (uint16_t)ch)));
       menu->addLineBuffered(ch_name.c_str(), [=]() { insertMix(ch, index); });
     }
   }
@@ -350,7 +286,7 @@ void ModelMixesPage::editMix(uint8_t channel, uint8_t index)
   if (!line) return;
 
   auto edit = new MixEditWindow(channel, index);
-  edit->setCloseHandler([=]() {
+  edit->onClosing([=]() {
     MixData* mix = mixAddress(index);
     if (is_memclear(mix, sizeof(MixData))) {
       deleteMix(index);
@@ -366,7 +302,7 @@ void ModelMixesPage::insertMix(uint8_t channel, uint8_t index)
   _copyMode = 0;
 
   ::insertMix(index, channel);
-  InputMixPageBase::addLineButton(MIXSRC_FIRST_CH + channel, index);
+  InputMixPageBase::addLineButton(SourceRef_(SOURCE_TYPE_CHANNEL, (uint16_t)channel), index);
   editMix(channel, index);
 }
 
@@ -379,7 +315,7 @@ void ModelMixesPage::deleteMix(uint8_t index)
   if (!line) return;
 
   auto mix = mixAddress(index);
-  std::string s(getSourceString(group->getMixSrc()));
+  std::string s(getSourceString(group->getSourceRef()));
   s += " - ";
   if (mix->name[0]) {
     s += mix->name;
@@ -395,10 +331,10 @@ void ModelMixesPage::deleteMix(uint8_t index)
 
     group->removeLine(line);
     if (group->getLineCount() == 0) {
-      group->deleteLater();
+      group->closeWindow();
       removeGroup(group);
     } else {
-      line->deleteLater();
+      line->closeWindow();
     }
     removeLine(line);
   }
@@ -472,16 +408,16 @@ void ModelMixesPage::build(Window * window)
 
   bool focusSet = false;
   uint8_t index = 0;
-  MixData* line = g_model.mixData;
-  for (uint8_t ch = 0; (ch < MAX_OUTPUT_CHANNELS) && (index < MAX_MIXERS); ch++) {
+  MixData* line = mixAddress(0);
+  for (uint8_t ch = 0; (ch < MAX_OUTPUT_CHANNELS) && (index < getMixCount()); ch++) {
 
     bool skip_mix = (ch == 0 && is_memclear(line, sizeof(MixData)));
     if (line->destCh == ch && !skip_mix) {
 
       // one group for the complete mixer channel
-      auto group = createGroup(form, MIXSRC_FIRST_CH + ch);
+      auto group = createGroup(form, SourceRef_(SOURCE_TYPE_CHANNEL, (uint16_t)ch));
       groups.emplace_back(group);
-      while (index < MAX_MIXERS && (line->destCh == ch) && !skip_mix) {
+      while (index < getMixCount() && (line->destCh == ch) && !skip_mix) {
         // one button per input line
         auto btn = createLineButton(group, index);
         if (!focusSet) {

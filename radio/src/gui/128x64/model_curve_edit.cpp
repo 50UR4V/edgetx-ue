@@ -52,7 +52,7 @@ void runPopupCurvePreset(event_t event)
 
   if (warningResult) {
     warningResult = 0;
-    CurveHeader & crv = g_model.curves[s_currIdxSubMenu];
+    CurveHeader & crv = *curveHeaderAddress(s_currIdxSubMenu);
     int8_t * points = curveAddress(s_currIdxSubMenu);
     int k = 25 * reusableBuffer.curveEdit.preset;
     int dx = 2000 / (5+crv.points-1);
@@ -84,35 +84,38 @@ void onCurveOneMenu(const char * result)
 
 void menuModelCurveOne(event_t event)
 {
-  CurveHeader & crv = g_model.curves[s_currIdxSubMenu];
+  CurveHeader * crv = curveHeaderAddress(s_currIdxSubMenu);
   int8_t * points = curveAddress(s_currIdxSubMenu);
 
   drawStringWithIndex(strlen(STR_MENUCURVES)*FW+FW, 0, STR_CV, s_currIdxSubMenu+1);
 
   uint8_t old_editMode = s_editMode;
   
-  SIMPLE_SUBMENU(STR_MENUCURVES, 4 + 5+crv.points + (crv.type==CURVE_TYPE_CUSTOM ? 5+crv.points-2 : 0));
+  SIMPLE_SUBMENU(STR_MENUCURVES, 4 + 5+crv->points + (crv->type==CURVE_TYPE_CUSTOM ? 5+crv->points-2 : 0));
 
   // Curve name
   lcdDrawTextAlignedLeft(FH + 1, STR_NAME);
-  editName(INDENT_WIDTH, 2 * FH + 1, crv.name, sizeof(crv.name), event,
+  editName(INDENT_WIDTH, 2 * FH + 1, crv->name, sizeof(crv->name), event,
            menuVerticalPosition == 0, 0, old_editMode);
 
   // Curve type
   lcdDrawTextAlignedLeft(3 * FH + 1, STR_TYPE);
   LcdFlags attr = (menuVerticalPosition == 1 ? (s_editMode > 0 ? INVERS | BLINK : INVERS) : 0);
-  lcdDrawTextAtIndex(INDENT_WIDTH, 4 * FH + 1, STR_CURVE_TYPES, crv.type, attr);
+  lcdDrawTextAtIndex(INDENT_WIDTH, 4 * FH + 1, STR_CURVE_TYPES, crv->type, attr);
   if (attr) {
-    uint8_t newType = checkIncDecModelZero(event, crv.type, CURVE_TYPE_LAST);
-    if (newType != crv.type) {
-      for (int i = 1; i < 4 + crv.points; i++) {
-        points[i] = calcRESXto100(applyCustomCurve(calc100toRESX(getCurveX(5 + crv.points, i)), s_currIdxSubMenu));
+    uint8_t newType = checkIncDecModelZero(event, crv->type, CURVE_TYPE_LAST);
+    if (newType != crv->type) {
+      for (int i = 1; i < 4 + crv->points; i++) {
+        points[i] = calcRESXto100(applyCustomCurve(calc100toRESX(getCurveX(5 + crv->points, i)), s_currIdxSubMenu));
       }
-      if (moveCurve(s_currIdxSubMenu, checkIncDec_Ret > 0 ? 3 + crv.points : -3 - crv.points)) {
+      if (moveCurve(s_currIdxSubMenu, checkIncDec_Ret > 0 ? 3 + crv->points : -3 - crv->points)) {
+        // the arena may have moved
+        crv = curveHeaderAddress(s_currIdxSubMenu);
+        points = curveAddress(s_currIdxSubMenu);
         if (newType == CURVE_TYPE_CUSTOM) {
-          resetCustomCurveX(points, 5 + crv.points);
+          resetCustomCurveX(points, 5 + crv->points);
         }
-        crv.type = newType;
+        crv->type = newType;
       }
     }
   }
@@ -120,32 +123,35 @@ void menuModelCurveOne(event_t event)
   // Curve points
   attr = (menuVerticalPosition==2 ? (s_editMode>0 ? INVERS|BLINK : INVERS) : 0);
   lcdDrawTextAlignedLeft(5*FH+1, STR_COUNT);
-  lcdDrawNumber(INDENT_WIDTH, 6*FH+1, 5+crv.points, LEFT|attr);
+  lcdDrawNumber(INDENT_WIDTH, 6*FH+1, 5+crv->points, LEFT|attr);
   lcdDrawText(lcdLastRightPos, 6*FH+1, STR_PTS, attr);
   if (attr) {
     rotaryEncoderResetAccel();
-    int8_t count = checkIncDecModel(event, crv.points, -3, 12); // 2pts - 17pts
+    int8_t count = checkIncDecModel(event, crv->points, -3, 12); // 2pts - 17pts
     if (checkIncDec_Ret) {
       int8_t newPoints[MAX_POINTS_PER_CURVE];
       newPoints[0] = points[0];
-      newPoints[4 + count] = points[4 + crv.points];
+      newPoints[4 + count] = points[4 + crv->points];
       for (int i = 1; i < 4 + count; i++)
         newPoints[i] = calcRESXto100(applyCustomCurve(calc100toRESX(getCurveX(5 + count, i)), s_currIdxSubMenu));
-      if (moveCurve(s_currIdxSubMenu, checkIncDec_Ret * (crv.type == CURVE_TYPE_CUSTOM ? 2 : 1))) {
+      if (moveCurve(s_currIdxSubMenu, checkIncDec_Ret * (crv->type == CURVE_TYPE_CUSTOM ? 2 : 1))) {
+        // the arena may have moved
+        crv = curveHeaderAddress(s_currIdxSubMenu);
+        points = curveAddress(s_currIdxSubMenu);
         for (int i = 0; i < 5 + count; i++) {
           points[i] = newPoints[i];
-          if (crv.type == CURVE_TYPE_CUSTOM && i != 0 && i != 4 + count)
+          if (crv->type == CURVE_TYPE_CUSTOM && i != 0 && i != 4 + count)
             points[5 + count + i - 1] = getCurveX(5 + count, i);
         }
-        crv.points = count;
+        crv->points = count;
       }
     }
   }
 
   // Curve smooth
   lcdDrawTextAlignedLeft(7*FH+1, STR_SMOOTH);
-  drawCheckBox(7 * FW, 7 * FH + 1, crv.smooth, menuVerticalPosition == 3 ? INVERS : 0);
-  if (menuVerticalPosition==3) crv.smooth = checkIncDecModel(event, crv.smooth, 0, 1);
+  drawCheckBox(7 * FW, 7 * FH + 1, crv->smooth, menuVerticalPosition == 3 ? INVERS : 0);
+  if (menuVerticalPosition==3) crv->smooth = checkIncDecModel(event, crv->smooth, 0, 1);
 
   if (event == EVT_KEY_LONG(KEY_ENTER)) {
     if (menuVerticalPosition > 1) {
@@ -156,15 +162,15 @@ void menuModelCurveOne(event_t event)
   }
 
   drawCurve();
-  if (s_currSrcRaw != MIXSRC_NONE)
+  if (!s_currSrcRaw.isNone())
     drawCursor(applyCurrentCurve);
 
   attr = (s_editMode > 0 ? INVERS|BLINK : INVERS);
-  for (uint8_t i=0; i<5+crv.points; i++) {
+  for (uint8_t i=0; i<5+crv->points; i++) {
     point_t point = getPoint(i);
     uint8_t selectionMode = 0;
-    if (crv.type==CURVE_TYPE_CUSTOM) {
-      if (menuVerticalPosition==4+2*i || (i==5+crv.points-1 && menuVerticalPosition==4+5+crv.points+5+crv.points-2-1))
+    if (crv->type==CURVE_TYPE_CUSTOM) {
+      if (menuVerticalPosition==4+2*i || (i==5+crv->points-1 && menuVerticalPosition==4+5+crv->points+5+crv->points-2-1))
         selectionMode = 2;
       else if (i>0 && menuVerticalPosition==3+2*i)
         selectionMode = 1;
@@ -174,9 +180,9 @@ void menuModelCurveOne(event_t event)
     }
     
     if (selectionMode > 0) {
-      int8_t x = getCurveX(5+crv.points, i);
-      if (crv.type==CURVE_TYPE_CUSTOM && i>0 && i<5+crv.points-1) {
-        x = points[5+crv.points+i-1];
+      int8_t x = getCurveX(5+crv->points, i);
+      if (crv->type==CURVE_TYPE_CUSTOM && i>0 && i<5+crv->points-1) {
+        x = points[5+crv->points+i-1];
       }
   
       // Selection X / Y
@@ -194,7 +200,7 @@ void menuModelCurveOne(event_t event)
       
       if (s_editMode > 0) {
         if (selectionMode == 1)
-          CHECK_INCDEC_MODELVAR(event, points[5+crv.points+i-1], i==1 ? -100 : points[5+crv.points+i-2], i==5+crv.points-2 ? 100 : points[5+crv.points+i]);  // edit X
+          CHECK_INCDEC_MODELVAR(event, points[5+crv->points+i-1], i==1 ? -100 : points[5+crv->points+i-2], i==5+crv->points-2 ? 100 : points[5+crv->points+i]);  // edit X
         else if (selectionMode == 2)
           CHECK_INCDEC_MODELVAR(event, points[i], -100, 100);
       }

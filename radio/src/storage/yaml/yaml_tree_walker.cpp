@@ -112,14 +112,14 @@ static const char hex_digits[] {
     '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F'
 };
 
-static bool yaml_output_string(const char* str, uint32_t max_len,
-                               yaml_writer_func wf, void* opaque)
+bool yaml_output_string(const char* str, uint32_t max_len,
+                        yaml_writer_func wf, void* opaque, bool exact)
 {
     if (!wf(opaque, "\"", 1))
         return false;
 
-    while(max_len > 0 && *str) {
-        if (*str >= 0x20 && *str <= 0x7E && *str != '"') {
+    while(max_len > 0 && (exact || *str)) {
+        if (*str >= 0x20 && *str <= 0x7E && *str != '"' && *str != '\\') {
             if (!wf(opaque, str++, 1)) return false;
             max_len--;
         }
@@ -215,6 +215,8 @@ void YamlTreeWalker::reset(const YamlNode* node, uint8_t* data)
     this->data = data;
     stack_level = NODE_STACK_DEPTH;
     virt_level  = 0;
+    no_fit      = false;
+    values_set  = 0;
 
     push();
     setNode(node);
@@ -248,9 +250,17 @@ bool YamlTreeWalker::pop()
 void YamlTreeWalker::rewind()
 {
     if (getNode()->type == YDT_ARRAY
-        || getNode()->type == YDT_UNION) {
+        || getNode()->type == YDT_UNION
+        || getNode()->type == YDT_EXTERN_ARRAY) {
         setAttrIdx(0);
-        setAttrOfs(getLevelOfs());
+        if (getNode()->type == YDT_EXTERN_ARRAY) {
+            // Extern arrays: bit_ofs is relative to the extern base pointer
+            // which is stored in data_override. Element offset is computed
+            // from elmts * size, so base offset is always 0.
+            setAttrOfs(0);
+        } else {
+            setAttrOfs(getLevelOfs());
+        }
     }
 }
 
@@ -310,20 +320,30 @@ bool YamlTreeWalker::toChild()
     if (!attr || isIdxInvalid()
         || (attr->type != YDT_ARRAY
             && attr->type != YDT_UNION
+            && attr->type != YDT_EXTERN_ARRAY
             && !isArrayElmt())) {
         virt_level++;
         return true;
     }
 
     bool is_array = false;
-    if (attr->type == YDT_ARRAY
-        && attr->elmts > 1) {
+    bool is_extern = false;
+    if (attr->type == YDT_ARRAY && attr->elmts > 1) {
         is_array = true;
+    }
+    else if (attr->type == YDT_EXTERN_ARRAY) {
+        is_array = true;
+        is_extern = true;
     }
 
     const YamlNode* parent_node = getNode();
     if (isArrayElmt() && attr->type == YDT_IDX) {
         attr = parent_node;
+        if (parent_node->type == YDT_EXTERN_ARRAY) {
+            is_extern = true;
+            // Don't set is_array — we don't want setArrayElmt at
+            // the child level, which would re-trigger IDX handling
+        }
     }
 
     if (!push()) {
@@ -331,13 +351,46 @@ bool YamlTreeWalker::toChild()
         return false;
     }
 
-    setNode(attr);
-    setAttrOfs(getLevelOfs());
+    if (is_extern) {
+        // For extern arrays: the node is the extern array node itself.
+        // Its child is the element struct definition.
+        // data_override points to the extern memory (arena).
+        // bit_ofs starts at 0 (relative to extern base).
+
+        // For IDX descent (is_array=false): preserve parent element index.
+        // For direct struct-attribute descent (is_array=true): start at 0.
+        uint16_t parentElmts = is_array ? 0 : stack[stack_level + 1].elmts;
+
+        setNode(attr);
+        setAttrOfs(0);
+        setElmts(parentElmts);
+
+        if (is_array) {
+            // Direct descent into an extern array from a struct attribute.
+            // Call get_ptr/ensure to set up data_override for the first time.
+            auto* drv = attr->u._extern_array.driver;
+            if (drv->ensure_capacity && !drv->ensure_capacity(this, 1)) {
+                no_fit = true;
+            }
+
+            uint16_t count = 0;
+            uint8_t* ext_ptr = drv->get_ptr(this, &count);
+            stack[stack_level].data_override = ext_ptr;
+            // no element at all: there is nothing to read into
+            if (!count) setIdxInvalid(true);
+        }
+        // IDX descent: data_override is already set at the parent level
+        // and inherited via getData(). setAttrValue will call
+        // ensure_capacity/get_ptr to refresh it when the index is parsed.
+    } else {
+        setNode(attr);
+        setAttrOfs(getLevelOfs());
+    }
 
     attr = getAttr();
     if (!attr)
         return false;
-    
+
     if ((attr->type == YDT_UNION) && (attr->tag_len() == 0)) {
         toChild();
         anon_union++;
@@ -345,26 +398,43 @@ bool YamlTreeWalker::toChild()
 
     if (is_array)
         setArrayElmt(true);
-    
+
     return true;
 }
 
-bool YamlTreeWalker::toNextElmt()
+bool YamlTreeWalker::toNextElmt(bool grow)
 {
     const struct YamlNode* node = getNode();
     if (!virt_level && (node->type == YDT_ARRAY
-                        || node->type == YDT_UNION)) {
+                        || node->type == YDT_UNION
+                        || node->type == YDT_EXTERN_ARRAY)) {
 
         if (node->type == YDT_UNION) {
             return false;
+        }
+
+        uint16_t maxElmts = node->elmts;
+        if (node->type == YDT_EXTERN_ARRAY) {
+            auto* drv = node->u._extern_array.driver;
+            // During parsing, grow arena section to hold the next element
+            if (grow && drv->ensure_capacity
+                && !drv->ensure_capacity(this, getElmts() + 2)
+                && getElmts() + 2 <= node->elmts) {
+                no_fit = true;
+            }
+            // Refresh data_override — ensure_capacity may have
+            // reallocated the arena buffer, invalidating the old pointer.
+            uint16_t count = 0;
+            stack[stack_level].data_override = drv->get_ptr(this, &count);
+            maxElmts = count;
         }
 
         if (isIdxInvalid()) {
             setIdxInvalid(false);
             setElmts(0);
         }
-        
-        if (getElmts() < node->elmts - 1) {
+
+        if (getElmts() < maxElmts - 1) {
             incElmts();
             rewind();
         } else {
@@ -375,16 +445,26 @@ bool YamlTreeWalker::toNextElmt()
     return true;
 }
 
-bool YamlTreeWalker::isElmtEmpty(uint8_t* data)
+bool YamlTreeWalker::isElmtEmpty(uint8_t* data_param)
 {
     if (virt_level)
         return true;
 
-    if (!data)
+    uint8_t* effective_data = getData();
+    if (!effective_data)
         return false;
-    
+
     const struct YamlNode* node = getNode();
     uint32_t bit_ofs = 0;
+
+    if (node->type == YDT_EXTERN_ARRAY) {
+        bit_ofs = ((uint32_t)getElmts()) * node->size;
+
+        if (node->u._extern_array.driver->is_active)
+            return !node->u._extern_array.driver->is_active(this, effective_data, bit_ofs);
+
+        return yaml_is_zero(effective_data, bit_ofs, node->size);
+    }
 
     if (node->type == YDT_ARRAY) {
 
@@ -394,9 +474,9 @@ bool YamlTreeWalker::isElmtEmpty(uint8_t* data)
 
         // assume structs aligned on 8bit boundaries
         if (node->u._array.u.is_active)
-            return !node->u._array.u.is_active(this, data, bit_ofs);
+            return !node->u._array.u.is_active(this, effective_data, bit_ofs);
 
-        return yaml_is_zero(data, bit_ofs, node->size);
+        return yaml_is_zero(effective_data, bit_ofs, node->size);
     }
     else if ((node->type == YDT_UNION) && hasParent()) {
 
@@ -423,6 +503,8 @@ void YamlTreeWalker::toNextAttr()
 
         if (attr->type == YDT_ARRAY)
             attr_bit_ofs += ((uint32_t)attr->elmts * attr->size);
+        else if (attr->type == YDT_EXTERN_ARRAY)
+            ; // extern arrays don't consume space in the parent struct
         else
             attr_bit_ofs += attr->size;
 
@@ -462,7 +544,27 @@ void YamlTreeWalker::setAttrValue(const char* buf, uint16_t len)
             i = yaml_str2uint(buf, len);
 
         const YamlNode* node = getNode();
-        if (i < node->elmts) {
+        uint32_t max_elmts = node->elmts;
+        // For extern arrays, grow the section to fit the requested index
+        if (node->type == YDT_EXTERN_ARRAY
+            && node->u._extern_array.driver->ensure_capacity) {
+            // An index past the array's limit is dropped as in any other
+            // array. One inside the limit that cannot be given room means
+            // the storage is full: the entry must not be written, and the
+            // caller is told that the data did not fit.
+            if (i < max_elmts
+                && !node->u._extern_array.driver->ensure_capacity(this, i + 1)) {
+                no_fit = true;
+            }
+            // Refresh data_override — ensure_capacity may have
+            // reallocated the arena buffer, invalidating the old pointer.
+            uint16_t count = 0;
+            stack[stack_level].data_override =
+                node->u._extern_array.driver->get_ptr(this, &count);
+            // only what the section really holds can be written
+            if (count < max_elmts) max_elmts = count;
+        }
+        if (i < max_elmts) {
             setElmts(i);
             rewind();
         } else {
@@ -470,7 +572,8 @@ void YamlTreeWalker::setAttrValue(const char* buf, uint16_t len)
         }
     }
     else {
-        yaml_set_attr(this, data, getBitOffset(), attr, buf, len);
+        yaml_set_attr(this, getData(), getBitOffset(), attr, buf, len);
+        if (values_set != 0xFFFF) values_set++;
     }
 }
 
@@ -490,7 +593,8 @@ bool YamlTreeWalker::generate(yaml_writer_func wf, void* opaque)
         if (attr->type == YDT_NONE) {
 
             const struct YamlNode* node = getNode();
-            if (node->type != YDT_ARRAY && node->type != YDT_UNION)
+            if (node->type != YDT_ARRAY && node->type != YDT_UNION
+                && node->type != YDT_EXTERN_ARRAY)
                 return false; // Error in the structure (probably)
 
             // if parent is a union, no need to output the other elements...
@@ -507,7 +611,7 @@ bool YamlTreeWalker::generate(yaml_writer_func wf, void* opaque)
                 
                 // walk to next non-empty element
                 while (toNextElmt()) {
-                    if (!isElmtEmpty(data)) {
+                    if (!isElmtEmpty(getData())) {
                         new_elmt = true;
                         break;
                     }
@@ -529,7 +633,8 @@ bool YamlTreeWalker::generate(yaml_writer_func wf, void* opaque)
             toNextAttr();
             continue;
         }
-        else if (attr->type == YDT_ARRAY || attr->type == YDT_UNION) {
+        else if (attr->type == YDT_ARRAY || attr->type == YDT_UNION
+                 || attr->type == YDT_EXTERN_ARRAY) {
 
             if (!toChild())
                 return false; // TODO: error handling???
@@ -548,7 +653,7 @@ bool YamlTreeWalker::generate(yaml_writer_func wf, void* opaque)
 
                 // grab attr idx...
                 uint8_t idx =
-                    node->u._array.u.select_member(this, data, getBitOffset());
+                    node->u._array.u.select_member(this, getData(), getBitOffset());
                 // TRACE("<idx = %d>", idx);
                 setAttrIdx(idx);
 
@@ -556,11 +661,12 @@ bool YamlTreeWalker::generate(yaml_writer_func wf, void* opaque)
                 for(int i=1; i < getLevel(); i++)
                     if (!wf(opaque, "   ", 3))
                         return false;
-                if (!yaml_output_attr(this, data, getBitOffset(), attr, wf, opaque))
+                if (!yaml_output_attr(this, getData(), getBitOffset(), attr, wf, opaque))
                     return false; // TODO: error handling???
 
                 if (attr->type != YDT_ARRAY
-                    && attr->type != YDT_UNION) {
+                    && attr->type != YDT_UNION
+                    && attr->type != YDT_EXTERN_ARRAY) {
 
                     if (!toParent())
                         return false;
@@ -576,7 +682,7 @@ bool YamlTreeWalker::generate(yaml_writer_func wf, void* opaque)
 
             // walk to next non-empty element
             do {
-                if (!isElmtEmpty(data)) {
+                if (!isElmtEmpty(getData())) {
                     new_elmt = true;
                     break;
                 }
@@ -628,7 +734,7 @@ bool YamlTreeWalker::generate(yaml_writer_func wf, void* opaque)
         else {
 
             if (attr->type == YDT_ENUM && attr->u._enum.is_active) {
-                if (!attr->u._enum.is_active(this, data, getBitOffset())) {
+                if (!attr->u._enum.is_active(this, getData(), getBitOffset())) {
                     toNextAttr();
                     continue;
                 }
@@ -656,7 +762,7 @@ bool YamlTreeWalker::generate(yaml_writer_func wf, void* opaque)
                         return false;
             }
             
-            if (!yaml_output_attr(this, data, getBitOffset(), attr, wf, opaque))
+            if (!yaml_output_attr(this, getData(), getBitOffset(), attr, wf, opaque))
                 return false; // TODO: error handling???
         }
 
@@ -688,7 +794,7 @@ static bool to_child(void* ctx)
 
 static bool to_next_elmt(void* ctx)
 {
-    return ((YamlTreeWalker*)ctx)->toNextElmt();
+    return ((YamlTreeWalker*)ctx)->toNextElmt(true);
 }
 
 static bool find_node(void* ctx, const char* buf, uint8_t len)

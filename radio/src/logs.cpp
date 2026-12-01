@@ -21,6 +21,7 @@
 
 #include "edgetx.h"
 #include "ff.h"
+#include "notices.h"
 
 #include "analogs.h"
 #include "switches.h"
@@ -37,14 +38,42 @@ static tmr10ms_t lastLogTime = 0;
 
 static timer_handle_t loggingTimer = TIMER_INITIALIZER;
 
+// Last error reported to the user, used only to avoid repeating the popup.
+// Only the UI task (logsHandle and logsWrite) touches it.
+static const char* error_displayed = nullptr;
+
+// An open log is flushed to the card this often. FatFS writes a file's size
+// and its last sector only on f_close() or f_sync(): without this, a reset or
+// a power loss in flight (watchdog, fault, battery connector) left a file of
+// 0 bytes and the whole flight's log was gone. With it, at most this much is.
+constexpr tmr10ms_t LOG_SYNC_PERIOD = 500;  // 5 s, in 10 ms ticks
+static tmr10ms_t lastLogSync = 0;
+static bool logRowsSinceSync = false;
+// Whether that error did reach the notice slot: it is refused while another
+// warning waits there, and is then posted again from logsHandle()
+static bool error_posted = false;
+
+static void logsWrite();
+const char* logsOpen();
+
+static void displayLogError(const char* err)
+{
+  if (err != error_displayed) {
+    error_displayed = err;
+    error_posted = false;
+  }
+  if (!error_posted) error_posted = noticePost(ALERT_LOG_ERROR, NOTICE_WARNING, err, nullptr);
+}
+
+// Set by the logging timer when a row is due, cleared by the UI task when it
+// writes it. The timer task only asks: an SD card write can take hundreds of
+// milliseconds, and that task also polls telemetry and scans the keys.
+static volatile bool logRowDue = false;
+
 static void loggingTimerCb(timer_handle_t* timer)
 {
   (void)timer;
-  if (mixerTaskRunning()) {
-    DEBUG_TIMER_START(debugTimerLoggingWakeup);
-    logsWrite();
-    DEBUG_TIMER_STOP(debugTimerLoggingWakeup);
-  }
+  if (mixerTaskRunning()) logRowDue = true;
 }
 
 void loggingTimerStart(uint32_t period)
@@ -63,20 +92,81 @@ bool loggingTimerIsRunning()
   return timer_is_active(&loggingTimer);
 }
 
-void initLoggingTimer()
-{  // called cyclically by main.cpp:perMain()
+void logsHandle()
+{  // called cyclically by main.cpp:perMain(), i.e. from the UI task
   static uint8_t logDelay100msOld = 0;
 
-  if(!timer_is_active(&loggingTimer)) {                         // log Timer not running
-    if(isFunctionActive(FUNCTION_LOGS) && logDelay100ms > 0) {  // if SF Logging is active and log rate is valid
-      loggingTimerStart(logDelay100ms * 100);                   // start log timer
-    }  
-  } else {                                                      // log timer is already running
-    if(logDelay100msOld != logDelay100ms) {                     // if log rate was changed
-      logDelay100msOld = logDelay100ms;                         // memorize new log rate
-      if(logDelay100ms > 0) {
-        timer_set_period(&loggingTimer, logDelay100ms * 100);
-      }
+  bool logsActive = sdMounted() && isFunctionActive(FUNCTION_LOGS) &&
+                    logDelay100ms > 0 && !usbPlugged();
+
+  if (!logsActive) {
+    if (timer_is_active(&loggingTimer)) {
+      loggingTimerStop();
+      logsClose();
+    }
+    error_displayed = nullptr;
+    logRowDue = false;
+    return;
+  }
+
+  // An error was reported (by logsWrite or a previous open): release the file
+  // and stop the no-op timer. A full SD card is the one recoverable case -
+  // keep checking cheaply (sdIsFull() needs no directory scan) and resume once
+  // space is freed. Any other error is treated as fatal: give up until the
+  // user re-enables logging, rather than rescanning the LOGS directory on
+  // every cycle for an error that will not fix itself.
+  if (error_displayed) {
+    displayLogError(error_displayed);  // again if the notice was refused
+    if (timer_is_active(&loggingTimer)) loggingTimerStop();
+    logsClose();
+    if (error_displayed != STR_SDCARD_FULL_EXT) return;
+  }
+
+  // Open the log file here, in the UI task. f_open() may have to scan a large
+  // LOGS directory and can block for a long time; doing it from the timer task
+  // (logsWrite) would starve telemetry polling, which runs on the same task,
+  // and cause a brief "telemetry lost". See issue #7513.
+  if (!g_oLogFile.obj.fs) {
+    const char* result = sdIsFull() ? STR_SDCARD_FULL_EXT : logsOpen();
+    if (result) {
+      displayLogError(result);  // deduplicated: no repeated popup
+      return;  // keep the timer stopped until we have a valid file
+    }
+    error_displayed = nullptr;  // (re)opened successfully
+    lastLogSync = get_tmr10ms();
+    logRowsSinceSync = false;
+  }
+
+  if (!timer_is_active(&loggingTimer)) {                        // log timer not running
+    logDelay100msOld = logDelay100ms;
+    loggingTimerStart(logDelay100ms * 100);                    // start log timer
+  } else if (logDelay100msOld != logDelay100ms) {              // log rate changed
+    logDelay100msOld = logDelay100ms;                          // memorize new log rate
+    timer_set_period(&loggingTimer, logDelay100ms * 100);
+  }
+
+  // Write the row the timer asked for. A row that comes due while this task
+  // is busy is written late; if a second one comes due meanwhile it is
+  // skipped, not queued.
+  if (logRowDue) {
+    logRowDue = false;
+    DEBUG_TIMER_START(debugTimerLoggingWakeup);
+    logsWrite();
+    DEBUG_TIMER_STOP(debugTimerLoggingWakeup);
+    logRowsSinceSync = true;
+  }
+
+  // Here in the UI task, like the row write: a card write can take long
+  tmr10ms_t now = get_tmr10ms();
+  if (g_oLogFile.obj.fs && !error_displayed &&
+      (tmr10ms_t)(now - lastLogSync) >= LOG_SYNC_PERIOD) {
+    lastLogSync = now;
+    if (logRowsSinceSync) {
+      logRowsSinceSync = false;
+      uint32_t t0 = timersGetUsTick();
+      FRESULT res = f_sync(&g_oLogFile);
+      TRACE("logs: sync %u us", (unsigned)(timersGetUsTick() - t0));
+      if (res != FR_OK) displayLogError(STR_SDCARD_ERROR);
     }
   }
 }
@@ -84,7 +174,7 @@ void initLoggingTimer()
 void writeHeader();
 
 int getSwitchState(uint8_t swtch) {
-  int value = getValue(MIXSRC_FIRST_SWITCH + swtch);
+  int value = getValue(SourceRef_(SOURCE_TYPE_SWITCH, swtch));
   return (value == 0) ? 0 : (value < 0) ? -1 : +1;
 }
 
@@ -144,9 +234,11 @@ const char * logsOpen()
 
 void logsClose()
 {
-  if (g_oLogFile.obj.fs && sdMounted()) {
-    if (f_close(&g_oLogFile) != FR_OK) {
-      // close failed, forget file
+  if (g_oLogFile.obj.fs) {
+    // Card gone (pulled, or handed to a USB host), or the close failed:
+    // forget the file. A handle kept across a remount fails FatFS validation
+    // on the next write and logging stays off until the function is toggled.
+    if (!sdMounted() || f_close(&g_oLogFile) != FR_OK) {
       g_oLogFile.obj.fs = nullptr;
     }
     lastLogTime = 0;
@@ -220,20 +312,23 @@ uint32_t getLogicalSwitchesStates(uint8_t first)
 {
   uint32_t result = 0;
   for (uint8_t i=0; i<32; i++) {
-    result |= (getSwitch(SWSRC_FIRST_LOGICAL_SWITCH+first+i) << i);
+    result |= (getSwitch(SwitchRef_(SWITCH_TYPE_LOGICAL, (uint16_t)(first+i))) << i);
   }
   return result;
 }
 
-void logsWrite()
+static void logsWrite()
 {
-  static const char * error_displayed = nullptr;
+  // Called from logsHandle() in the UI task when the logging timer has
+  // flagged a row as due. The file is opened and closed there too.
 
-  if (!sdMounted()) {
+  // stop writing once an error has been reported; logsHandle() clears
+  // error_displayed when logging is toggled off, which resumes logging.
+  if (!sdMounted() || !g_oLogFile.obj.fs || error_displayed) {
     return;
   }
 
-  if (isFunctionActive(FUNCTION_LOGS) && logDelay100ms > 0 && !usbPlugged()) {
+  {
     #if defined(SIMU) || !defined(RTCLOCK)
     tmr10ms_t tmr10ms = get_tmr10ms();                                        // tmr10ms works in 10ms increments
     if (lastLogTime == 0 || (tmr10ms_t)(tmr10ms - lastLogTime) >= (tmr10ms_t)(logDelay100ms*10)-1) {
@@ -242,27 +337,10 @@ void logsWrite()
     {
     #endif
 
-      bool sdCardFull = sdIsFull();
-
-      // check if file needs to be opened
-      if (!g_oLogFile.obj.fs) {
-        const char *result = sdCardFull ? STR_SDCARD_FULL_EXT : logsOpen();
-
-        // SD card is full or file open failed
-        if (result) {
-          if (result != error_displayed) {
-            error_displayed = result;
-            POPUP_WARNING_ON_UI_TASK(result, nullptr);
-          }
-          return;
-        }
-      }
-
-      // check at every write cycle
-      if (sdCardFull) {
-        logsClose();  // timer is still running and code above will try to
-                      // open the file again but will fail with error
-                      // which will trigger the warning popup
+      // SD card became full: report and stop writing. The file is left open
+      // and closed later by logsHandle() from the UI task.
+      if (sdIsFull()) {
+        displayLogError(STR_SDCARD_FULL_EXT);
         return;
       }
 
@@ -355,19 +433,11 @@ void logsWrite()
       div_t qr = div(g_vbat100mV, 10);
       int result = f_printf(&g_oLogFile, "%d.%d\n", abs(qr.quot), abs(qr.rem));
 
-      if (result<0 && !error_displayed) {
-        error_displayed = STR_SDCARD_ERROR;
-        POPUP_WARNING_ON_UI_TASK(STR_SDCARD_ERROR, nullptr);
-        logsClose();
+      // Write error: report it and stop writing. The file is left open and
+      // closed later by logsHandle() from the UI task.
+      if (result < 0) {
+        displayLogError(STR_SDCARD_ERROR);
       }
     }
-  }
-  else {
-    error_displayed = nullptr;
-    logsClose();
-    
-    #if !defined(SIMU)
-    loggingTimerStop();
-    #endif
   }
 }

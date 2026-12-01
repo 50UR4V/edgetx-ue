@@ -42,7 +42,7 @@ LAYOUT_VAL_SCALED(LS_C1, 60)
 LAYOUT_VAL_SCALED(LS_C3, 112)
 LAYOUT_VAL_SCALED(LS_C5, 50)
 static const lv_coord_t f_col_dsc[] = {
-    LS_C1, LV_GRID_FR(1), LS_C3, LV_GRID_FR(1), LS_C5, LS_C5, LV_GRID_TEMPLATE_LAST};
+    LS_C1, LV_GRID_FR(5), LS_C3, LV_GRID_FR(4), LS_C5, LS_C5, LV_GRID_TEMPLATE_LAST};
 
 #endif
 
@@ -80,6 +80,7 @@ class LogicalSwitchDisplayFooter : public Window
     etx_txt_color(lsV1, COLOR_THEME_PRIMARY2_INDEX);
     lv_obj_set_grid_cell(lsV1, LV_GRID_ALIGN_STRETCH, 1, 1,
                          LV_GRID_ALIGN_CENTER, 0, 1);
+    lv_label_set_long_mode(lsV1, LV_LABEL_LONG_DOT);
 
     lsV2 = etx_label_create(lvobj);
     etx_obj_add_style(lsV2, styles->text_align_left, LV_PART_MAIN);
@@ -126,15 +127,15 @@ class LogicalSwitchDisplayFooter : public Window
       case LS_FAMILY_BOOL:
       case LS_FAMILY_STICKY:
       case LS_FAMILY_EDGE:
-        lv_label_set_text(lsV1, getSwitchPositionName(ls->v1));
+        lv_label_set_text(lsV1, getSwitchPositionName(ls->v1.swtch));
         break;
       case LS_FAMILY_TIMER:
-        lv_label_set_text(lsV1, formatNumberAsString(lswTimerValue(ls->v1),
+        lv_label_set_text(lsV1, formatNumberAsString(lswTimerValue(ls->v1.value),
                                                      PREC1, 0, nullptr, "s")
                                     .c_str());
         break;
       default:
-        lv_label_set_text(lsV1, getSourceString(ls->v1));
+        lv_label_set_text(lsV1, getSourceString(ls->v1.source));
         break;
     }
 
@@ -142,28 +143,26 @@ class LogicalSwitchDisplayFooter : public Window
     switch (lsFamily) {
       case LS_FAMILY_BOOL:
       case LS_FAMILY_STICKY:
-        lv_label_set_text(lsV2, getSwitchPositionName(ls->v2));
+        lv_label_set_text(lsV2, getSwitchPositionName(ls->v2.swtch));
         break;
       case LS_FAMILY_EDGE:
         getsEdgeDelayParam(s, ls);
         lv_label_set_text(lsV2, s);
         break;
       case LS_FAMILY_TIMER:
-        lv_label_set_text(lsV2, formatNumberAsString(lswTimerValue(ls->v2),
+        lv_label_set_text(lsV2, formatNumberAsString(lswTimerValue(ls->v2.value),
                                                      PREC1, 0, nullptr, "s")
                                     .c_str());
         break;
       case LS_FAMILY_COMP:
-        lv_label_set_text(lsV2, getSourceString(ls->v2));
+        lv_label_set_text(lsV2, getSourceString(ls->v2.source));
         break;
-      default:
-        lv_label_set_text(
-            lsV2,
-            getSourceCustomValueString(
-                ls->v1,
-                (ls->v1 <= MIXSRC_LAST_CH ? calc100toRESX(ls->v2) : ls->v2),
-                0));
+      default: {
+        extern int getLSV2DispVal(const SourceRef&, int);
+        int v2 = getLSV2DispVal(ls->v1.source, ls->v2.value);
+        lv_label_set_text(lsV2, getSourceCustomValueString(ls->v1.source, v2, 0));
         break;
+      }
     }
 
     // AND switch
@@ -208,12 +207,6 @@ class LogicalSwitchDisplayFooter : public Window
   lv_obj_t* lsDelay = nullptr;
 };
 
-LogicalSwitchesViewPage::LogicalSwitchesViewPage() :
-    PageGroupItem(STR_MONITOR_SWITCHES, QM_TOOLS_LS_MON)
-{
-  setIcon(ICON_MONITOR_LOGICAL_SWITCHES);
-}
-
 LogicalSwitchesViewPage::LogicalSwitchesViewPage(const PageDef& pageDef) :
     PageGroupItem(pageDef)
 {
@@ -246,7 +239,7 @@ void LogicalSwitchesViewPage::build(Window* window)
 
     if (isActive) {
       auto button = new TextButton(window, {x, y, BTN_WIDTH, btnHeight}, lsString);
-      button->setCheckHandler([=]() { button->check(getSwitch(SWSRC_FIRST_LOGICAL_SWITCH + i)); });
+      button->setCheckHandler([=]() { button->check(getSwitch(SwitchRef_(SWITCH_TYPE_LOGICAL, (uint16_t)i))); });
       button->setFocusHandler([=](bool focus) { if (focus) { footer->setIndex(i); } });
     } else {
       if (btnHeight > EdgeTxStyles::STD_FONT_HEIGHT)

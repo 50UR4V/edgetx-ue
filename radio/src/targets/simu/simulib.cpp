@@ -49,6 +49,13 @@
 #include <clocale>
 #include <deque>
 #include <stdint.h>
+#if defined(__wasm__)
+#include <thread>
+#endif
+
+// Dummy CPU ID
+static const uint32_t cpu_uid_data[3] = {0x12345678, 0x55AA55AA, 0x87654321};
+const uint32_t * const cpu_uid = &cpu_uid_data[0];
 
 // Monotonic event counter incremented each time haptic fires.
 // Host (WasmSimulatorInterface) compares against last-seen value to detect new events.
@@ -72,10 +79,14 @@ char * main_thread_error = nullptr;
 bool simu_shutdown = false;
 bool simu_running = false;
 bool simuCreateDefaultSettings = false;
+bool simuInitDone = false;
+bool simuBootComplete = false;
 
 
 volatile rotenc_t rotencValue = 0;
+#if defined(COLORLCD)
 volatile uint32_t rotencDt = 0;
+#endif
 
 rotenc_t rotaryEncoderGetValue()
 {
@@ -171,7 +182,9 @@ time_t simuLocalTimeToEpoch(struct tm* tm)
 #endif
 }
 
-void simuStart(bool tests, int32_t utcOffset)
+static bool simuChecksOnly = false;
+
+static void simuStartImpl(bool tests, int32_t utcOffset, bool bootOnThread)
 {
   if (simu_running)
     return;
@@ -182,12 +195,15 @@ void simuStart(bool tests, int32_t utcOffset)
   (void)utcOffset;
 #endif
 
-#if !defined(COLORLCD)
+#if defined(GUI) && !defined(COLORLCD)
   menuLevel = 0;
 #endif
 
   startOptions = (tests ? 0 : OPENTX_START_NO_SPLASH | OPENTX_START_NO_CALIBRATION | OPENTX_START_NO_CHECKS);
+  if (simuChecksOnly) startOptions = OPENTX_START_NO_SPLASH | OPENTX_START_NO_CALIBRATION;
   simu_shutdown = false;
+  simuInitDone = false;
+  simuBootComplete = false;
 
   /*
     g_tmr10ms must be non-zero otherwise some SF functions (that use this timer as a marker when it was last executed)
@@ -228,9 +244,21 @@ void simuStart(bool tests, int32_t utcOffset)
   // Init LCD callbacks
   lcdInit();
 
+  simuTimeBaseStart();
+
 #if !defined(SIMU_BOOTLOADER)
-  simuMain();
+#if defined(__wasm__)
+  if (bootOnThread) {
+    std::thread(simuMain).detach();
+  } else {
+    simuMain();
+  }
 #else
+  (void)bootOnThread;
+  simuMain();
+#endif
+#else
+  (void)bootOnThread;
   pthread_attr_t attr;
   pthread_attr_init(&attr);
   struct sched_param sp;
@@ -243,6 +271,25 @@ void simuStart(bool tests, int32_t utcOffset)
 
   simu_running = true;
 }
+
+void simuStart(bool tests, int32_t utcOffset)
+{
+  simuStartImpl(tests, utcOffset, false);
+}
+
+void simuStartWithChecks()
+{
+  simuChecksOnly = true;
+  simuStartImpl(false, 0, false);
+  simuChecksOnly = false;
+}
+
+#if defined(__wasm__)
+void simuStartAsync(bool tests, int32_t utcOffset)
+{
+  simuStartImpl(tests, utcOffset, true);
+}
+#endif
 
 extern task_handle_t mixerTaskId;
 extern task_handle_t menusTaskId;
@@ -257,13 +304,68 @@ void simuStop()
 
   simu_shutdown = true;
   task_shutdown_all();
+  simuTimeBaseStop();
 
   simu_running = false;
+  simuInitDone = false;
+  simuBootComplete = false;
 }
 
 bool simuIsRunning()
 {
   return simu_running;
+}
+
+// Lua is up once the interpreter reached its steady state (or is parked
+// behind a standalone script). Builds without Lua are always ready.
+static bool simuLuaReady()
+{
+#if defined(LUA)
+  if (luaState == INTERPRETER_RUNNING) return true;
+#if defined(COLORLCD)
+  if (luaState == INTERPRETER_PAUSED) return true;
+#endif
+  return false;
+#else
+  return true;
+#endif
+}
+
+void simuCheckBootComplete()
+{
+  if (simuInitDone && !simuBootComplete && simuLuaReady())
+    simuBootComplete = true;
+}
+
+static std::atomic<void (*)(void*)> _menusCallFn{nullptr};
+static void* _menusCallArg = nullptr;
+
+void simuCallOnMenusTask(void (*fn)(void*), void* arg)
+{
+  _menusCallArg = arg;
+  _menusCallFn = fn;
+  while (_menusCallFn.load() != nullptr)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+}
+
+void simuMenusTaskHook()
+{
+  auto fn = _menusCallFn.load();
+  if (fn) {
+    fn(_menusCallArg);
+    _menusCallFn = nullptr;
+  }
+}
+
+void simuGuiHook()
+{
+  simuCheckBootComplete();
+  simuUiTreePoll();
+}
+
+bool simuIsBootComplete()
+{
+  return simu_running && simuBootComplete;
 }
 
 bool simuLcdChanged()
@@ -389,9 +491,10 @@ void setSelectedUsbMode(int mode) {}
 void delay_ms(uint32_t ms) { }
 void delay_us(uint16_t us) { }
 
-void flashWrite(uint32_t *address, const uint32_t *buffer)
+bool flashWrite(uint32_t *address, const uint32_t *buffer)
 {
   sleep_ms(10);
+  return true;
 }
 
 uint32_t isBootloaderStart(const uint8_t * block)
@@ -447,9 +550,21 @@ void rtcGetTime(struct gtm * t)
 {
 }
 
-void rtcSetTime(const struct gtm * t)
+uint16_t rtcGetTimeMs(struct gtm * t)
+{
+  rtcGetTime(t);
+  return 0;
+}
+
+void rtcDriverSetTime(const struct gtm * t)
 {
 }
+
+int32_t rtcGetCalibration() { return 0; }
+void rtcSetCalibration(int32_t units) { (void)units; }
+gtime_t rtcGetCalibrationRef() { return 0; }
+void rtcSetCalibrationRef(gtime_t t) { (void)t; }
+void rtcClearCalibrationRef() {}
 
 #if defined(PCBTARANIS)
 void sdPoll10ms() {}
@@ -699,6 +814,12 @@ void simuTouchUp()
 void simuRotaryEncoderEvent(int32_t steps)
 {
 #if defined(ROTARY_ENCODER_NAVIGATION)
+  if (steps == 0) return;
+  if (g_eeGeneral.rotEncMode == ROTARY_ENCODER_MODE_INVERT_BOTH)
+    steps = -steps;
+#if defined(COLORLCD)
+  rotencDt = time_get_ms();
+#endif
   rotencValue += steps * ROTARY_ENCODER_GRANULARITY;
 #endif
 }
@@ -726,6 +847,12 @@ int32_t simuGetCapability(uint8_t cap)
       return (auxSerialGetPort(SP_AUX1) != nullptr) ? 1 : 0;
     case 5:  // CAP_SERIAL_AUX2
       return (auxSerialGetPort(SP_AUX2) != nullptr) ? 1 : 0;
+    case 6:  // CAP_TELEM_CROSSFIRE
+#if defined(CROSSFIRE)
+      return 1;
+#else
+      return 0;
+#endif
     default:
       return 0;
   }
@@ -748,9 +875,11 @@ void simuSendTelemetry(uint8_t module, uint8_t protocol,
     case 1:  // SIMU_TELEMETRY_PROTOCOL_FRSKY_HUB
       frskyDProcessPacket(module, data, len);
       break;
+#if defined(CROSSFIRE)
     case 2:  // SIMU_TELEMETRY_PROTOCOL_CROSSFIRE
       processCrossfireTelemetryFrame(module, (uint8_t*)data, len);
       break;
+#endif
     case 3:  // SIMU_TELEMETRY_PROTOCOL_FRSKY_HUB_OOB
       if (len >= 3) {
         uint8_t id = data[0];
@@ -772,8 +901,10 @@ void simuLuaReloadPermanentScripts()
 
 void simuLcdFlushed()
 {
+#if defined(GUI)
   if (simu_running)
     lcdFlushed();
+#endif
 }
 
 uint8_t simuGetMaxTrainerChannels()
@@ -836,14 +967,15 @@ uint8_t simuGetMixCount()
 
 uint8_t simuGetNumLogicalSwitches()
 {
-  return MAX_LOGICAL_SWITCHES;
+  return g_modelArena.sectionCount(ARENA_LOGICAL_SW);
 }
 
 uint8_t simuCopyLogicalSwitches(uint8_t* buf, uint8_t maxCount)
 {
-  uint8_t n = MAX_LOGICAL_SWITCHES < maxCount ? MAX_LOGICAL_SWITCHES : maxCount;
+  uint8_t count = g_modelArena.sectionCount(ARENA_LOGICAL_SW);
+  uint8_t n = count < maxCount ? count : maxCount;
   for (uint8_t i = 0; i < n; i++)
-    buf[i] = getSwitch(SWSRC_FIRST_LOGICAL_SWITCH + i, 0) ? 1 : 0;
+    buf[i] = getSwitch(SwitchRef_(SWITCH_TYPE_LOGICAL, i), 0) ? 1 : 0;
   return n;
 }
 
@@ -867,7 +999,7 @@ int32_t simuGetFlightMode()
 uint8_t simuGetNumGVars()
 {
 #if defined(GVARS)
-  return MAX_GVARS;
+  return getGVarCount();
 #else
   return 0;
 #endif
@@ -875,15 +1007,15 @@ uint8_t simuGetNumGVars()
 
 uint8_t simuGetNumFlightModes()
 {
-  return MAX_FLIGHT_MODES;
+  return getFlightModeCount();
 }
 
 int32_t simuGetGVar(uint8_t gv, uint8_t fm)
 {
 #if defined(GVARS)
-  if (gv < MAX_GVARS && fm < MAX_FLIGHT_MODES) {
-    uint8_t prec = g_model.gvars[gv].prec;
-    uint8_t unit = g_model.gvars[gv].unit;
+  if (gv < getGVarCount() && fm < getFlightModeCount()) {
+    uint8_t prec = gvarDataAddress(gv)->prec;
+    uint8_t unit = gvarDataAddress(gv)->unit;
     int16_t value = (int16_t)GVAR_VALUE(gv, getGVarFlightMode(fm, gv));
     // Encode as gVarMode_t: value[15:0] | mode[23:16] | prec[25:24] | unit[27:26]
     return (((unit & 0x3) << 26) | ((prec & 0x3) << 24) |

@@ -12,6 +12,7 @@
 #include "hal/usb_driver.h"
 #include "serial.h"
 #include "ue_bay_logic.h"
+#include "ue_pair_logic.h"
 
 #if defined(UE_AUXLINK)
 extern "C" uint8_t ueRouteGet();
@@ -20,6 +21,14 @@ extern "C" bool ueRouteSet(uint8_t r, bool save);
 extern "C" bool ueRouteSave(uint8_t r);   // s73: write /UE/LINK.TXT only (a pending choice saved as Default)
 extern "C" bool ueAuxAvailable();
 extern "C" uint8_t ueWirelessStatus();
+extern "C" void uePairRequest(uint8_t action);   // R-BL-BONDSAFE: 1 = open the pairing window, 2 = forget phones
+#if defined(UE_BAYLINK)   // R-BAY-EXT-RF-OFF: companion_emit.cpp
+extern "C" uint8_t ueBayRfEnterAction();
+extern "C" uint8_t ueBayRfLeaveAction();
+extern "C" bool ueBayRfOff();
+extern "C" bool ueBayRfRestore();
+extern "C" void ueBayRfDrop();
+#endif
 #else   // no wireless transport in this build: the three USB choices only
 static inline uint8_t ueRouteGet() { return uebay::ROUTE_USB; }
 static inline uint8_t ueRouteSavedGet() { return uebay::ROUTE_USB; }
@@ -27,6 +36,7 @@ static inline bool ueRouteSet(uint8_t, bool) { return true; }
 static inline bool ueRouteSave(uint8_t) { return true; }
 static inline bool ueAuxAvailable() { return false; }
 static inline uint8_t ueWirelessStatus() { return 3; }
+static inline void uePairRequest(uint8_t) {}
 #endif
 
 namespace ueconn {
@@ -78,12 +88,66 @@ inline void setUsbNow(int mode)
   }
   setSelectedUsbMode(mode);
 }
+inline void applyChoice(uint8_t c)
+{
+  setUsbNow(usbMode(connUsb(c)));
+  ueRouteSet(routeFor(c, ueRouteGet(), BAY, auxAvail()), false);
+}
+
+// R-BAY-EXT-RF-OFF: a short note for the status line (shown 5 s), and the question a colour radio asks in a dialog.
+inline const char*& noteText() { static const char* n = nullptr; return n; }
+inline uint32_t& noteAt() { static uint32_t t = 0; return t; }
+inline void note(const char* s) { noteText() = s; noteAt() = g_tmr10ms; }
+inline const char* noteNow() { return noteText() && (uint32_t)(g_tmr10ms - noteAt()) < 500 ? noteText() : nullptr; }
+inline uint8_t& askKind() { static uint8_t a = 0; return a; }      // RF_ASK_OFF / RF_ASK_RESTORE, 0 = none
+inline uint8_t& askConn() { static uint8_t c = C_N; return c; }    // the choice waiting for the answer
+
 // Apply this choice now (s73: only from pendingTick(), after the pause; never straight from a key).
 inline void choose(uint8_t c)
 {
   if (!available(c)) return;
-  setUsbNow(usbMode(connUsb(c)));
-  ueRouteSet(routeFor(c, ueRouteGet(), BAY, auxAvail()), false);
+#if defined(UE_BAYLINK)
+  const uint8_t cur = ueRouteGet(), to = routeFor(c, cur, BAY, auxAvail());
+  if (to == ROUTE_BAY) {   // the model's External RF has the bay: set it to None (asked on colour), never while live
+    switch (ueBayRfEnterAction()) {
+      case RF_REFUSE_LIVE: note("Model live: link off first"); return;
+      case RF_AUTO_OFF:
+        if (!ueBayRfOff()) { note("Ext RF not changed"); return; }
+        note("Ext RF set to None (kept)");
+        break;
+      case RF_ASK_OFF: askKind() = RF_ASK_OFF; askConn() = c; return;
+      default: break;
+    }
+  } else if (cur == ROUTE_BAY) {   // leaving BLE bay: the kept External RF goes back (asked on colour)
+    switch (ueBayRfLeaveAction()) {
+      case RF_DROP_COPY: ueBayRfDrop(); break;
+      case RF_AUTO_RESTORE: if (ueBayRfRestore()) note("Ext RF restored"); break;
+      case RF_ASK_RESTORE: askKind() = RF_ASK_RESTORE; askConn() = c; return;
+      default: break;
+    }
+  }
+#endif
+  applyChoice(c);
+}
+// The colour radio's answer to askKind(): Set to None / Cancel (entering), Restore / Keep off (leaving).
+inline void answer(bool yes)
+{
+  const uint8_t a = askKind(), c = askConn();
+  askKind() = 0; askConn() = C_N;
+#if defined(UE_BAYLINK)
+  if (a == RF_ASK_OFF) {
+    if (!yes) return;   // the mode in use stays
+    if (!ueBayRfOff()) { note("Ext RF not changed: model live or SD"); return; }
+    note("External RF set to None (kept)");
+    applyChoice(c);
+  } else if (a == RF_ASK_RESTORE) {
+    if (yes) { if (ueBayRfRestore()) note("External RF put back"); else note("External RF not put back: model live"); }
+    else ueBayRfDrop();   // "Keep off": not offered again
+    applyChoice(c);       // leaving BLE bay happens either way
+  }
+#else
+  (void)a; (void)c; (void)yes;
+#endif
 }
 
 // s73 (radio day F-1, owner 2026-11-15 "pick, then apply after a pause"): ENTER / a list pick only moves the choice;
@@ -136,6 +200,54 @@ inline const char* saveDefault()
   if (!routeSaveWanted(BAY, aux)) return "Saved";
   uint8_t r = routeFor(c, ueRouteGet(), BAY, aux);
   return (pend ? ueRouteSave(r) : ueRouteSet(r, true)) ? "Saved" : "SD card: not saved";
+}
+
+// R-BL-BONDSAFE (owner 2026-11-26, BAYLINK-PAIR-ANOTHER-CONTRACT.md §1): "Pair a phone" opens the Baylink module's
+// pairing window for 2 minutes (the phones it knows are kept); "Forget phones" clears every phone on the module (it
+// restarts, and with no phone left its window opens at start). Offered only while a BLE route (bay or AUX) is the
+// connection in use and the module hears the radio (uepair::offer). The request rides in LINK_RF byte 3
+// (companion_emit.cpp); the module sends no reply, so the status after it is a local 2-minute timer (uepair::Window).
+// Main (menus/UI) task only.
+inline uepair::Window& pairWindow() { static uepair::Window w; return w; }
+inline bool pairOffered() { return uepair::offer(now(), isPending(), ueWirelessStatus()); }
+// The B&W screen keeps the row on screen while a Connect change is pending (no jumping lines); the actions wait.
+inline bool pairShown() { return uepair::offer(now(), false, ueWirelessStatus()); }
+inline void pairOpen()
+{
+  uePairRequest(uepair::ACT_OPEN);
+  pairWindow().start(uepair::ACT_OPEN, g_tmr10ms);
+  TRACE("UE connect: pair a phone");
+}
+inline void pairForget()
+{
+  uePairRequest(uepair::ACT_FORGET);
+  pairWindow().start(uepair::ACT_FORGET, g_tmr10ms);
+  TRACE("UE connect: forget phones");
+}
+// Every UI tick of the screen: the status ends after 2 minutes, when the new phone links, or when the connection is no
+// longer a BLE route. Returns the action whose status shows (uepair::ACT_NONE = none).
+inline uint8_t pairTick()
+{
+  uepair::Window& w = pairWindow();
+  const uint8_t c = now();
+  if (c != C_BAY && c != C_AUX) w.cancel();
+  w.phone(ueWirelessStatus() == 1);
+  return w.current(g_tmr10ms);
+}
+// The status line after an action. Short (B&W, 128 px): "Pair open: pick UE-.. 1:59" / "Forgotten: pair in 1:59".
+// Colour: "Pairing open (1:59): pick UE-..." / "Phones forgotten: pair in 1:59" (the Status column is ~260 px).
+inline const char* pairStatus(bool shortText)
+{
+  static char buf[64];
+  const uint8_t a = pairTick();
+  if (a == uepair::ACT_NONE) return nullptr;
+  char t[6];
+  uepair::mmss(t, pairWindow().secondsLeft(g_tmr10ms));
+  if (a == uepair::ACT_OPEN)
+    snprintf(buf, sizeof(buf), shortText ? "Pair open: pick UE-.. %s" : "Pairing open (%s): pick UE-...", t);
+  else
+    snprintf(buf, sizeof(buf), shortText ? "Forgotten: pair in %s" : "Phones forgotten: pair in %s", t);
+  return buf;
 }
 
 inline const char* status(uint8_t c)

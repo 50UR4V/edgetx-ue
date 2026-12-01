@@ -19,9 +19,9 @@
  * GNU General Public License for more details.
  */
 
-#define LANGUAGE_PACKS_DEFINITION
 
 #include "edgetx.h"
+#include "warning_checks.h"
 #include "tasks/mixer_task.h"
 #include "hal/adc_driver.h"
 #include "hal/usb_driver.h"
@@ -39,6 +39,16 @@ int8_t slider_5pos(coord_t y, int8_t value, event_t event, uint8_t attr, const c
   drawSlider(RADIO_SETUP_2ND_COLUMN, y, LCD_W - 2 - RADIO_SETUP_2ND_COLUMN, 2+value, 4, attr);
   return editChoice(RADIO_SETUP_2ND_COLUMN, y, title, nullptr, value, -2, +2, attr, event, INDENT_WIDTH);
 }
+
+#if defined(STATUS_LED_COLORS)
+// stored value only changes when the user actually picks another colour
+static uint8_t editStatusLedColor(coord_t y, const char* title, uint8_t color, uint8_t attr, event_t event)
+{
+  return editChoice(LCD_W - 2, y, title, STR_STATUS_LED_COLORS, color,
+                    STATUS_LED_COLOR_RED, STATUS_LED_COLOR_BLUE, attr | RIGHT,
+                    event, INDENT_WIDTH, statusLedColorAvailable);
+}
+#endif
 
 #if !defined(SURFACE_RADIO)
 #define CASE_TX_MODE(x) x,
@@ -87,6 +97,10 @@ enum {
   CASE_BACKLIGHT(ITEM_RADIO_SETUP_BACKLIGHT_SOURCE)
   CASE_BACKLIGHT(ITEM_RADIO_SETUP_BACKLIGHT_SOURCE_OVERRIDE)
   CASE_BACKLIGHT(ITEM_RADIO_SETUP_FLASH_BEEP)
+  CASE_STATUS_LED_COLORS(ITEM_RADIO_SETUP_STATUS_LED_LABEL)
+  CASE_STATUS_LED_COLORS(ITEM_RADIO_SETUP_STATUS_LED_ERROR)
+  CASE_STATUS_LED_COLORS(ITEM_RADIO_SETUP_STATUS_LED_READY)
+  CASE_STATUS_LED_COLORS(ITEM_RADIO_SETUP_STATUS_LED_EMIT)
   CASE_KEY_LOCK(ITEM_RADIO_SETUP_KEY_LOCK)
   ITEM_RADIO_ONE_LOG_PER_DAY,
   CASE_SPLASH_PARAM(ITEM_RADIO_SETUP_DISABLE_SPLASH)
@@ -110,6 +124,7 @@ enum {
   IF_FAI_CHOICE(ITEM_RADIO_SETUP_FAI)
   ITEM_RADIO_SETUP_SWITCHES_DELAY,
   ITEM_RADIO_SETUP_USB_MODE,
+  ITEM_RADIO_SETUP_USB_MODE_OVERRIDE,
   CASE_JACK_DETECT(ITEM_RADIO_SETUP_JACK_MODE)
   ITEM_RADIO_SETUP_RX_CHANNEL_ORD,
   CASE_ROTARY_ENCODER(ITEM_RADIO_SETUP_ROTARY_ENC_MODE)
@@ -141,6 +156,7 @@ static struct RadioSetupExpandState expandState;
 static uint8_t SOUND_ROW(uint8_t value) { return expandState.sound ? value : HIDDEN_ROW; }
 static uint8_t SOUND_WARNING_ROW(uint8_t value) { return expandState.sound && isFunctionActive(FUNCTION_VOLUME) ? value : HIDDEN_ROW; }
 static uint8_t BACKLIGHT_WARNING_ROW(uint8_t value) { return isFunctionActive(FUNCTION_BACKLIGHT) ? value : HIDDEN_ROW; }
+static uint8_t USB_MODE_OVERRIDE_ROW(uint8_t value) { return g_model.usbMode != USBMODE_GLOBAL ? value : HIDDEN_ROW; }
 
 static uint8_t ALARMS_ROW(uint8_t value) { return expandState.alarms ? value : HIDDEN_ROW; }
 
@@ -158,8 +174,12 @@ uint8_t viewOptCheckBox(coord_t y, const char* title, uint8_t value, uint8_t att
 void menuRadioSetup(event_t event)
 {
 #if defined(RTCLOCK)
-  struct gtm t;
-  gettime(&t);
+  static struct gtm t;
+  struct gtm ct;
+  gettime(&ct);
+
+  if (event == EVT_ENTRY)
+    t = ct;
 
   if ((menuVerticalPosition == ITEM_RADIO_SETUP_DATE + HEADER_LINE ||
        menuVerticalPosition == ITEM_RADIO_SETUP_TIME + HEADER_LINE) &&
@@ -229,6 +249,11 @@ void menuRadioSetup(event_t event)
      CASE_BACKLIGHT(0)
      CASE_BACKLIGHT(BACKLIGHT_WARNING_ROW(LABEL(0)))
      CASE_BACKLIGHT(0)
+    // Status LED
+    CASE_STATUS_LED_COLORS(LABEL(STATUS_LED))
+     CASE_STATUS_LED_COLORS(0)
+     CASE_STATUS_LED_COLORS(0)
+     CASE_STATUS_LED_COLORS(0)
     CASE_KEY_LOCK(0)
     0, // One log per day
     CASE_SPLASH_PARAM(0)
@@ -252,6 +277,7 @@ void menuRadioSetup(event_t event)
     IF_FAI_CHOICE(0)
     0,
     0, // USB mode
+    USB_MODE_OVERRIDE_ROW(LABEL(0)), // model USB mode override
     CASE_JACK_DETECT(0) // Jack mode
     0, // Channel order
     CASE_ROTARY_ENCODER(0)
@@ -306,11 +332,13 @@ void menuRadioSetup(event_t event)
               lcdDrawNumber(RADIO_SETUP_2ND_COLUMN-2, y, t.tm_year+TM_YEAR_BASE, rowattr);
               lcdDrawChar(lcdNextPos, y, '-');
               if (rowattr && s_editMode > 0) t.tm_year = checkIncDec(event, t.tm_year, 123, 137, 0);
+              else t.tm_year = ct.tm_year;
               break;
             case 1:
               lcdDrawNumber(lcdNextPos, y, t.tm_mon+1, rowattr|LEADING0, 2);
               lcdDrawChar(lcdNextPos, y, '-');
               if (rowattr && s_editMode > 0) t.tm_mon = checkIncDec(event, t.tm_mon, 0, 11, 0);
+              else t.tm_mon = ct.tm_mon;
               break;
             case 2:
             {
@@ -320,6 +348,7 @@ void menuRadioSetup(event_t event)
               dlim += dmon[t.tm_mon];
               lcdDrawNumber(lcdNextPos, y, t.tm_mday, rowattr|LEADING0, 2);
               if (rowattr && s_editMode > 0) t.tm_mday = checkIncDec(event, t.tm_mday, 1, dlim, 0);
+              else t.tm_mday = ct.tm_mday;
               break;
             }
           }
@@ -338,15 +367,18 @@ void menuRadioSetup(event_t event)
               lcdDrawNumber(LCD_W-6*FW-5, y, t.tm_hour, rowattr|LEADING0, 2);
               lcdDrawChar(lcdNextPos + 1, y, ':');
               if (rowattr && s_editMode > 0) t.tm_hour = checkIncDec(event, t.tm_hour, 0, 23, 0);
+              else t.tm_hour = ct.tm_hour;
               break;
             case 1:
               lcdDrawNumber(lcdNextPos + 1, y, t.tm_min, rowattr|LEADING0, 2);
               lcdDrawChar(lcdNextPos + 1, y, ':');
               if (rowattr && s_editMode > 0) t.tm_min = checkIncDec(event, t.tm_min, 0, 59, 0);
+              else t.tm_min = ct.tm_min;
               break;
             case 2:
               lcdDrawNumber(lcdNextPos + 1, y, t.tm_sec, rowattr|LEADING0, 2);
               if (rowattr && s_editMode > 0) t.tm_sec = checkIncDec(event, t.tm_sec, 0, 59, 0);
+              else t.tm_sec = ct.tm_sec;
               break;
           }
         }
@@ -395,8 +427,7 @@ void menuRadioSetup(event_t event)
         g_eeGeneral.beepLength = slider_5pos(y, g_eeGeneral.beepLength, event, attr, STR_BEEP_LENGTH);
         break;
 
-      case ITEM_RADIO_SETUP_SPEAKER_PITCH:
-        {
+      case ITEM_RADIO_SETUP_SPEAKER_PITCH: {
           lcdDrawTextIndented(y, STR_BEEP_PITCH);
           lcdDrawNumber(LCD_W-14, y, g_eeGeneral.speakerPitch*15, attr|RIGHT);
           coord_t lp = lcdLastLeftPos - FW;
@@ -405,16 +436,16 @@ void menuRadioSetup(event_t event)
           if (attr) {
             CHECK_INCDEC_GENVAR(event, g_eeGeneral.speakerPitch, 0, 20);
           }
-        }
-        break;
+      } break;
 
       case ITEM_RADIO_SETUP_VOLUME_SOURCE:
         lcdDrawTextIndented(y, STR_CONTROL);
         drawSource(LCD_W-2, y, g_eeGeneral.volumeSrc, STREXPANDED|RIGHT|attr);
-        if (attr)
-          g_eeGeneral.volumeSrc = checkIncDec(event, g_eeGeneral.volumeSrc,
-                MIXSRC_NONE, MIXSRC_LAST_SWITCH, EE_MODEL|INCDEC_SOURCE|INCDEC_SOURCE_INVERT|NO_INCDEC_MARKS,
-                isSourceAvailableForBacklightOrVolume);
+        if (attr) {
+          g_eeGeneral.volumeSrc = checkIncDecSource(event, g_eeGeneral.volumeSrc,
+                SRCMASK_THROUGH_SWITCH,
+                isSourceAvailableForBacklightOrVolume, SRC_POPUP_INVERT);
+        }
         break;
 
       case ITEM_RADIO_SETUP_VOLUME_SOURCE_OVRRIDE:
@@ -601,10 +632,11 @@ void menuRadioSetup(event_t event)
       case ITEM_RADIO_SETUP_BACKLIGHT_SOURCE:
         lcdDrawTextIndented(y, STR_CONTROL);
         drawSource(LCD_W-2, y, g_eeGeneral.backlightSrc, STREXPANDED|RIGHT|attr);
-        if (attr)
-          g_eeGeneral.backlightSrc = checkIncDec(event, g_eeGeneral.backlightSrc,
-                MIXSRC_NONE, MIXSRC_LAST_SWITCH, EE_MODEL|INCDEC_SOURCE|INCDEC_SOURCE_INVERT|NO_INCDEC_MARKS,
-                isSourceAvailableForBacklightOrVolume);
+        if (attr) {
+          g_eeGeneral.backlightSrc = checkIncDecSource(event, g_eeGeneral.backlightSrc,
+                SRCMASK_THROUGH_SWITCH,
+                isSourceAvailableForBacklightOrVolume, SRC_POPUP_INVERT);
+        }
         break;
 
       case ITEM_RADIO_SETUP_BACKLIGHT_SOURCE_OVERRIDE:
@@ -621,6 +653,33 @@ void menuRadioSetup(event_t event)
           lcdSetContrast();
         }
         break;
+#endif
+
+#if defined(STATUS_LED_COLORS)
+      case ITEM_RADIO_SETUP_STATUS_LED_LABEL:
+        lcdDrawTextAlignedLeft(y, STR_STATUS_LED);
+        break;
+
+      case ITEM_RADIO_SETUP_STATUS_LED_ERROR: {
+        uint8_t color = statusLedPhaseColor(STATUS_LED_PHASE_ERROR);
+        uint8_t value = editStatusLedColor(y, STR_STATUS_LED_ERROR, color, attr, event);
+        if (value != color) g_eeGeneral.statusLedError = value;
+        break;
+      }
+
+      case ITEM_RADIO_SETUP_STATUS_LED_READY: {
+        uint8_t color = statusLedPhaseColor(STATUS_LED_PHASE_READY);
+        uint8_t value = editStatusLedColor(y, STR_STATUS_LED_READY, color, attr, event);
+        if (value != color) g_eeGeneral.statusLedReady = value;
+        break;
+      }
+
+      case ITEM_RADIO_SETUP_STATUS_LED_EMIT: {
+        uint8_t color = statusLedPhaseColor(STATUS_LED_PHASE_EMIT);
+        uint8_t value = editStatusLedColor(y, STR_STATUS_LED_EMIT, color, attr, event);
+        if (value != color) g_eeGeneral.statusLedEmit = value;
+        break;
+      }
 #endif
 
       case ITEM_RADIO_ONE_LOG_PER_DAY: {
@@ -748,7 +807,7 @@ void menuRadioSetup(event_t event)
         lcdDrawText(LCD_W-2, y, currentLanguagePack->name(), attr|RIGHT);
 #endif
         if (attr) {
-          currentLanguagePackIdx = checkIncDec(event, currentLanguagePackIdx, 0, DIM(languagePacks)-2, EE_GENERAL);
+          currentLanguagePackIdx = checkIncDec(event, currentLanguagePackIdx, 0, languagePackCount - 1, EE_GENERAL);
           if (checkIncDec_Ret) {
             currentLanguagePack = languagePacks[currentLanguagePackIdx];
             strncpy(g_eeGeneral.ttsLanguage, currentLanguagePack->id, 2);
@@ -761,7 +820,7 @@ void menuRadioSetup(event_t event)
         lcdDrawTextAlignedLeft(y, STR_TEXT_LANGUAGE);
         lcdDrawText(LCD_W-2, y, languagePacks[getLanguageId(g_eeGeneral.uiLanguage)]->name(), attr|RIGHT);
         if (attr) {
-          int textLangId = checkIncDec(event, getLanguageId(g_eeGeneral.uiLanguage), 0, DIM(languagePacks)-2, EE_GENERAL, isTextLangAvail);
+          int textLangId = checkIncDec(event, getLanguageId(g_eeGeneral.uiLanguage), 0, languagePackCount - 1, EE_GENERAL, isTextLangAvail);
           if (checkIncDec_Ret) {
             currentLanguagePack = languagePacks[currentLanguagePackIdx];
             strncpy(g_eeGeneral.uiLanguage, languagePacks[textLangId]->id, 2);
@@ -805,6 +864,13 @@ void menuRadioSetup(event_t event)
         g_eeGeneral.USBMode = editChoice(LCD_W-2, y, STR_USBMODE, STR_USBMODES, g_eeGeneral.USBMode, USB_UNSELECTED_MODE, USB_MAX_MODE, attr|RIGHT, event);
         break;
 
+      case ITEM_RADIO_SETUP_USB_MODE_OVERRIDE: {
+        std::string s(STR_MODEL);
+        s += " - ";
+        s += STR_MODEL_USBMODES[g_model.usbMode];
+        lcdDrawText(LCD_W - MENUS_SCROLLBAR_WIDTH, y, s.c_str(), RIGHT);
+      } break;
+
 #if defined(JACK_DETECT_GPIO)
       case ITEM_RADIO_SETUP_JACK_MODE:
         g_eeGeneral.jackMode = editChoice(LCD_W-2, y, STR_JACK_MODE, STR_JACK_MODES, g_eeGeneral.jackMode, JACK_UNSELECTED_MODE, JACK_MAX_MODE, attr|RIGHT, event);
@@ -838,7 +904,7 @@ void menuRadioSetup(event_t event)
           auto controls = adcGetMaxInputs(ADC_INPUT_MAIN);
           auto mode = reusableBuffer.generalSettings.stickMode;
           for (uint8_t i = 0; i < controls; i++) {
-            source_t src = MIXSRC_FIRST_STICK + inputMappingConvertMode(mode, i);
+            SourceRef src = SourceRef_(SOURCE_TYPE_STICK, (uint16_t)inputMappingConvertMode(mode, i));
             drawSource((5 * FW - 3) + i * (4 * FW + 2), y, src, 0);
           }
         }
@@ -848,9 +914,9 @@ void menuRadioSetup(event_t event)
                    g_eeGeneral.stickMode) {
           mixerTaskStop();
           g_eeGeneral.stickMode = reusableBuffer.generalSettings.stickMode;
-          checkThrottleStick();
-          mixerTaskStart();
-          waitKeysReleased();
+          // Throttle warning runs through the model-load state machine (pumped by
+          // perMain); its terminal restarts the mixer we just stopped.
+          warningChecksStart(WCC_STICK_MODE);
         }
         break;
 #endif

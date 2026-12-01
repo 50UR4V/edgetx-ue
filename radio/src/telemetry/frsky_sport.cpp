@@ -391,14 +391,12 @@ void sportProcessTelemetryPacketWithoutCrc(uint8_t module, uint8_t origin, const
           sportProcessTelemetryPacket(dataId, 1, instance, (data >> 16u) / 10);
         }
         else if (dataId >= DIY_STREAM_FIRST_ID && dataId <= DIY_STREAM_LAST_ID) {
-#if defined(LUA)
           SportTelemetryPacket luaPacket;
           luaPacket.physicalId = physicalId;
           luaPacket.primId = primId;
           luaPacket.dataId = dataId;
           luaPacket.value = data;
           pushTelemetryDataToQueues(luaPacket.raw, sizeof(SportTelemetryPacket));
-#endif
         }
         else if (dataId >= RB3040_CH1_2_FIRST_ID && dataId <= RB3040_CH7_8_LAST_ID) {
           sportProcessTelemetryPacket(dataId, 0, instance, data & 0xFFFFu);
@@ -426,7 +424,6 @@ void sportProcessTelemetryPacketWithoutCrc(uint8_t module, uint8_t origin, const
       }
     }
   }
-#if defined(LUA)
   else if (primId == 0x32) {
     SportTelemetryPacket luaPacket;
     luaPacket.physicalId = physicalId;
@@ -435,7 +432,6 @@ void sportProcessTelemetryPacketWithoutCrc(uint8_t module, uint8_t origin, const
     luaPacket.value = data;
     pushTelemetryDataToQueues(luaPacket.raw, sizeof(SportTelemetryPacket));
   }
-#endif
 }
 
 void frskySportSetDefault(int index, uint16_t id, uint8_t subId, uint8_t instance)

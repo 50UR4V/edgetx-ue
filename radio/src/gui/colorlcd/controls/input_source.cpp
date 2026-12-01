@@ -30,6 +30,30 @@
 
 #define SET_DIRTY() storageDirty(EE_MODEL)
 
+static bool isTelemetrySource(const SourceRef& srcRaw)
+{
+  return srcRaw.type == SOURCE_TYPE_TELEMETRY;
+}
+
+static LcdFlags getSensorPrec(const SourceRef& srcRaw)
+{
+  LcdFlags prec = 0;
+  if (isTelemetrySource(srcRaw)) {
+    uint8_t sensorIndex = srcRaw.index / 3;
+    const TelemetrySensor& sensor = g_model.telemetrySensors[sensorIndex];
+    if (sensor.prec > 0) {
+      prec |= (sensor.prec == 1 ? PREC1 : PREC2);
+    }
+  }
+  return prec;
+}
+
+static int getMaxScale(const SourceRef& srcRaw)
+{
+  if (!isTelemetrySource(srcRaw)) return 0;
+  return maxTelemValue(srcRaw.index + 1);
+}
+
 class SensorValue : public StaticText
 {
  public:
@@ -38,47 +62,41 @@ class SensorValue : public StaticText
   {
   }
 
-  bool isTelemetryValue()
-  {
-    return input->srcRaw >= MIXSRC_FIRST_TELEM &&
-           input->srcRaw <= MIXSRC_LAST_TELEM;
-  }
-
   void checkEvents() override
   {
     if (lv_obj_has_flag(lvobj, LV_OBJ_FLAG_HIDDEN)) return;
 
-    // TODO: check for telemetry available
-    if (isTelemetryValue()) {
-      getvalue_t sensorVal = getValue(input->srcRaw);
-      if (lastSensorVal != sensorVal) {
-        lastSensorVal = sensorVal;
-        setText(std::to_string(lastSensorVal));
-      }
-    } else {
-      setText("---");
+    bool available = false;
+    getvalue_t sensorVal = 0;
+    if (isTelemetrySource(input->srcRaw)) {
+      uint8_t sensorIndex = input->srcRaw.index / 3;
+      available = telemetryItems[sensorIndex].isAvailable();
+      // Show the (possibly inverted) value fed to the mixer
+      if (available) sensorVal = getValue(input->srcRaw);
     }
-  }
 
-  LcdFlags getSensorPrec()
-  {
-    LcdFlags prec = 0;
-    if (isTelemetryValue()) {
-      uint8_t sensorIndex = (input->srcRaw - MIXSRC_FIRST_TELEM) / 3;
-      TelemetrySensor sensor = g_model.telemetrySensors[sensorIndex];
-      if (sensor.prec > 0) {
-        prec |= (sensor.prec == 1 ? PREC1 : PREC2);
-      }
-    }
-    return prec;
+    if (initialized && available == lastAvailable &&
+        (!available || sensorVal == lastSensorVal))
+      return;
+
+    initialized = true;
+    lastAvailable = available;
+    lastSensorVal = sensorVal;
+
+    if (available)
+      setText(getSourceCustomValueString(input->srcRaw, sensorVal, 0));
+    else
+      setText("---");
   }
 
  protected:
-  getvalue_t lastSensorVal = INT32_MAX;
+  getvalue_t lastSensorVal = 0;
+  bool lastAvailable = false;
+  bool initialized = false;
   ExpoData *input;
 };
 
-static const lv_coord_t col_dsc[] = {LV_GRID_FR(1), LV_GRID_FR(1),
+static const lv_coord_t col_dsc[] = {LV_GRID_FR(2), LV_GRID_FR(3),
                                      LV_GRID_TEMPLATE_LAST};
 static const lv_coord_t row_dsc[] = {LV_GRID_CONTENT, LV_GRID_TEMPLATE_LAST};
 
@@ -89,13 +107,17 @@ InputSource::InputSource(Window *parent, ExpoData *input) :
   lv_obj_set_flex_flow(lvobj, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_size(lvobj, lv_pct(100), LV_SIZE_CONTENT);
 
-  new SourceChoice(
-      this, rect_t{}, INPUTSRC_FIRST, INPUTSRC_LAST, GET_DEFAULT(input->srcRaw),
-      [=](int32_t newValue) {
-        input->srcRaw = newValue;
+  auto src = new SourceChoice(
+      this, rect_t{},
+      [=]() { return input->srcRaw; },
+      [=](SourceRef ref) {
+        input->srcRaw = ref;
         update();
         SET_DIRTY();
       }, true);
+  src->setAvailableHandler([](SourceRef ref) {
+    return ref.type != SOURCE_TYPE_INPUT && ref.type != SOURCE_TYPE_LUA;
+  });
 
   sensor_form = new Window(this, rect_t{});
   sensor_form->padAll(PAD_TINY);
@@ -109,7 +131,7 @@ InputSource::InputSource(Window *parent, ExpoData *input) :
   line->setWidth(SENSOR_W);
 
   new StaticText(line, rect_t{}, STR_VALUE);
-  auto sensor = new SensorValue(line, rect_t{}, input);
+  new SensorValue(line, rect_t{}, input);
 
   // Scale
   line = sensor_form->newLine(grid);
@@ -117,20 +139,39 @@ InputSource::InputSource(Window *parent, ExpoData *input) :
   line->setWidth(SENSOR_W);
 
   new StaticText(line, rect_t{}, STR_SCALE);
-  new NumberEdit(line, {0, 0, EdgeTxStyles::EDIT_FLD_WIDTH_NARROW, 0}, 0,
-                 maxTelemValue(input->srcRaw - MIXSRC_FIRST_TELEM + 1),
-                 GET_SET_DEFAULT(input->scale), sensor->getSensorPrec());
+  scale_edit = new NumberEdit(line, rect_t{}, 0, getMaxScale(input->srcRaw),
+                              GET_SET_DEFAULT(input->scale),
+                              getSensorPrec(input->srcRaw));
+  // Fill the column so values with a unit suffix fit on all screen sizes
+  lv_obj_set_style_grid_cell_x_align(scale_edit->getLvObj(),
+                                     LV_GRID_ALIGN_STRETCH, 0);
+  // Show the scale with the selected sensor's precision and unit
+  scale_edit->setDisplayHandler([=](int value) -> std::string {
+    if (!isTelemetrySource(input->srcRaw)) return std::to_string(value);
+    SourceRef src = input->srcRaw;
+    src.flags &= ~SOURCE_FLAG_INVERTED;
+    return getSourceCustomValueString(
+        src, convertTelemValue(src.index + 1, value), 0);
+  });
 
   update();
 }
 
 void InputSource::update()
 {
-  if (input->srcRaw > MIXSRC_LAST_STICK && input->trimSource == TRIM_ON) {
+  if (input->srcRaw.type != SOURCE_TYPE_STICK && input->trimSource == TRIM_ON) {
     input->trimSource = TRIM_OFF;
   }
 
-  if (sensor_form)
-    sensor_form->show(input->srcRaw >= MIXSRC_FIRST_TELEM &&
-                      input->srcRaw <= MIXSRC_LAST_TELEM);
+  bool isTelem = isTelemetrySource(input->srcRaw);
+
+  if (scale_edit && isTelem) {
+    // Range and precision depend on the selected sensor
+    scale_edit->setMax(getMaxScale(input->srcRaw));
+    scale_edit->clearTextFlag(PREC1 | PREC2);
+    scale_edit->setTextFlag(getSensorPrec(input->srcRaw));
+    scale_edit->update();
+  }
+
+  if (sensor_form) sensor_form->show(isTelem);
 }

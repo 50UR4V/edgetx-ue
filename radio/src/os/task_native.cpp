@@ -130,9 +130,20 @@ unsigned task_get_stack_size(task_handle_t* h)
   return h->_stack_size * 4;
 }
 
+int task_get_cpu_load()
+{
+  return -1;
+}
+
 bool scheduler_is_running()
 {
   return true;
+}
+
+void* task_current()
+{
+  static thread_local char me;
+  return &me;
 }
 
 void mutex_create(mutex_handle_t* h)

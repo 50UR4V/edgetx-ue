@@ -30,6 +30,7 @@
 #include "filechoice.h"
 #include "getset_helpers.h"
 #include "hal/adc_driver.h"
+#include "hal/usb_driver.h"
 #include "menu.h"
 #include "model_heli.h"
 #include "module_setup.h"
@@ -265,6 +266,13 @@ const static SetupLineDef otherPageSetupLines[] = {
     }
   },
   {
+    STR_DEF(STR_USBMODE),
+    [](Window* parent, coord_t x, coord_t y) {
+      new Choice(parent, {x, y, 0, 0}, STR_MODEL_USBMODES, USBMODE_GLOBAL,
+                USB_MAX_MODE + 1, GET_SET_DEFAULT(g_model.usbMode));
+    }
+  },
+  {
     STR_DEF(STR_BEEPCTR), [](Window* parent, coord_t x, coord_t y) {}
   },
   {
@@ -289,16 +297,18 @@ const static SetupLineDef throttleParamsSetupLines[] = {
     // Throttle source
     STR_DEF(STR_TTRACE),
     [](Window* parent, coord_t x, coord_t y) {
-      auto sc = new SourceChoice(parent, {x, y, 0, 0}, 0, MIXSRC_LAST_CH,
-                                []() {return throttleSource2Source(g_model.thrTraceSrc); },
-                                [](int16_t src) {
-                                  int16_t val = source2ThrottleSource(src);
-                                  if (val >= 0) {
-                                    g_model.thrTraceSrc = val;
+      auto sc = new SourceChoice(parent, {x, y, 0, 0},
+                                []() { return g_model.thrTraceSrc; },
+                                [](SourceRef ref) {
+                                    g_model.thrTraceSrc = ref;
                                     SET_DIRTY();
-                                  }
                                 });
-      sc->setAvailableHandler(isThrottleSourceAvailable);
+      sc->setAvailableHandler([](SourceRef ref) {
+        constexpr SourceTypeMask allowed =
+            SRC_TYPE_BIT(SOURCE_TYPE_NONE) | SRC_TYPE_BIT(SOURCE_TYPE_STICK) |
+            SRC_TYPE_BIT(SOURCE_TYPE_POT) | SRC_TYPE_BIT(SOURCE_TYPE_CHANNEL);
+        return (allowed & SRC_TYPE_BIT(ref.type)) && isSourceAvailable(ref);
+      });
     }
   },
   {
@@ -312,13 +322,16 @@ const static SetupLineDef throttleParamsSetupLines[] = {
     // Throttle trim source
     STR_DEF(STR_TTRIM_SW),
     [](Window* parent, coord_t x, coord_t y) {
-      new SourceChoice(
-          parent, {x, y, 0, 0}, MIXSRC_FIRST_TRIM, MIXSRC_LAST_TRIM,
-          []() { return g_model.getThrottleStickTrimSource(); },
-          [](int16_t src) {
-            g_model.setThrottleStickTrimSource(src);
+      auto sc = new SourceChoice(
+          parent, {x, y, 0, 0},
+          []() { return g_model.getThrottleStickTrimSourceRef(); },
+          [](SourceRef ref) {
+            g_model.setThrottleStickTrimSourceRef(ref);
             SET_DIRTY();
           });
+      sc->setAvailableHandler([](SourceRef ref) {
+        return ref.type == SOURCE_TYPE_TRIM;
+      });
     }
   },
   {nullptr, nullptr},
@@ -334,7 +347,7 @@ const static SetupLineDef trimsSetupLines[] = {
     nullptr,
     [](Window* parent, coord_t x, coord_t y) {
       new TextButton(parent, {PAD_TINY, y, LCD_W - PAD_MEDIUM * 2, 0}, STR_RESET_BTN, []() -> uint8_t {
-        for (auto &fm : g_model.flightModeData) memclear(&fm.trim, sizeof(fm.trim));
+        for (int i = 0; i < MAX_FLIGHT_MODES; i++) memclear(&flightModeAddress(i)->trim, sizeof(flightModeAddress(i)->trim));
         SET_DIRTY();
         AUDIO_WARNING1();
         return 0;
@@ -391,10 +404,7 @@ const static SetupLineDef setupLines[] = {
       new ModelTextEdit(parent, {x, y, ModelSetupPage::NAM_W, 0},
                         g_model.header.name, sizeof(g_model.header.name),
                         [=]() {
-                          auto model = modelslist.getCurrentModel();
-                          if (model) {
-                            model->setModelName(g_model.header.name);
-                          }
+                          modelCellManager.updateCurrentModelCell();
                           SET_DIRTY();
                         });
     }
@@ -403,29 +413,23 @@ const static SetupLineDef setupLines[] = {
     // Model labels
     STR_DEF(STR_LABELS),
     [](Window* parent, coord_t x, coord_t y) {
-      auto curmod = modelslist.getCurrentModel();
-      TextButton* btn = new TextButton(parent, {x, y, 0, 0}, modelslabels.getBulletLabelString(curmod, STR_UNLABELEDMODEL));
+      auto curmod = modelCellManager.getCurrentModel();
+      TextButton* btn = new TextButton(parent, {x, y, 0, 0}, curmod->getBulletLabelString(STR_UNLABELEDMODEL));
       btn->setPressHandler([=]() {
             Menu *menu = new Menu(true);
             menu->setTitle(STR_LABELS);
-            for (auto &label : modelslabels.getLabels()) {
+            for (auto &label : modelCellManager.getLabels()) {
               menu->addLineBuffered(
                   label,
                   [=]() {
-                    if (!modelslabels.isLabelSelected(label, curmod))
-                      modelslabels.addLabelToModel(label, curmod);
+                    if (!curmod->hasLabel(label))
+                      modelCellManager.addLabelToModel(label, curmod);
                     else
-                      modelslabels.removeLabelFromModel(label, curmod);
-                    btn->setText(modelslabels.getBulletLabelString(
-                        curmod, STR_UNLABELEDMODEL));
-                    strncpy(g_model.header.labels,
-                            ModelMap::toCSV(modelslabels.getLabelsByModel(curmod))
-                                .c_str(),
-                            sizeof(g_model.header.labels));
-                    g_model.header.labels[sizeof(g_model.header.labels) - 1] = '\0';
+                      modelCellManager.removeLabelFromModel(label, curmod);
+                    btn->setText(curmod->getBulletLabelString(STR_UNLABELEDMODEL));
                     SET_DIRTY();
                   },
-                  [=]() { return modelslabels.isLabelSelected(label, curmod); });
+                  [=]() { return curmod->hasLabel(label); });
             }
             menu->updateLines();
             return 0;
@@ -442,15 +446,12 @@ const static SetupLineDef setupLines[] = {
                      },
                      [=](std::string newValue) {
                        strncpy(g_model.header.bitmap, newValue.c_str(), LEN_BITMAP_NAME);
-                       auto model = modelslist.getCurrentModel();
-                       if (model) {
-                         strncpy(model->modelBitmap, newValue.c_str(), LEN_BITMAP_NAME);
-                         model->modelBitmap[LEN_BITMAP_NAME] = '\0';
-                       }
+                       modelCellManager.updateCurrentModelCell();
                        SET_DIRTY();
                      }, false, STR_BITMAP);
     }
   },
+  // TODO: add model memory usage indicator (needs STR_MODEL_MEMORY in translations)
   {nullptr, nullptr},
 };
 

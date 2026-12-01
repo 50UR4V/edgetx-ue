@@ -30,21 +30,20 @@
 class TextArea : public FormField
 {
  public:
-  TextArea(Window* parent, const rect_t& rect, char* value, uint8_t length) :
-      FormField(parent, rect, etx_textarea_create), value(value), length(length)
+  TextArea(Window* parent, const rect_t& rect, char* value, uint8_t length,
+           std::function<void()> changeHandler) :
+      FormField(parent, rect, etx_textarea_create),
+      value(value), length(length),
+      changeHandler(changeHandler)
   {
-    setWindowFlag(NO_FOCUS);
+    setWindowFlag(NO_FOCUS | IS_EDIT_WINDOW);
 
     lv_textarea_set_max_length(lvobj, length);
     lv_textarea_set_placeholder_text(lvobj, "---");
 
     setFocusHandler([=](bool focus) {
-      if (!focus && editMode) {
-        setEditMode(false);
-        hide();
-        lv_group_focus_obj(parent->getLvObj());
-        lv_obj_clear_state(parent->getLvObj(), LV_STATE_FOCUSED);
-      }
+      if (!focus && editMode)
+        Keyboard::hideKeyboard();
     });
 
     update();
@@ -61,23 +60,33 @@ class TextArea : public FormField
     lv_textarea_set_text(lvobj, txt.c_str());
   }
 
-  void onClicked() override {
+  void openKeyboard()
+  {
+    update();
+    show();
+    lv_group_focus_obj(lvobj);
+    TextKeyboard::open(this);
     setEditMode(true);
   }
 
-  void openKeyboard() {
-    TextKeyboard::open(this);
-  }
-
-  void setCancelHandler(std::function<void(void)> handler)
-  {
-    cancelHandler = std::move(handler);
+  void setExcludedChars(std::string& excludedChars) {
+    if (excludedChars.size() > 0) {
+      allowedChars = "";
+      for (char c = ' '; c <= '~'; c += 1) {
+        if (excludedChars.find(c) == std::string::npos)
+          allowedChars += c;
+      }
+      lv_textarea_set_accepted_chars(lvobj, allowedChars.c_str());
+    } else {
+      lv_textarea_set_accepted_chars(lvobj, nullptr);
+    }
   }
 
  protected:
   char* value;
   uint8_t length;
-  std::function<void(void)> cancelHandler = nullptr;
+  std::function<void()> changeHandler = nullptr;
+  std::string allowedChars;
 
   void trim()
   {
@@ -89,31 +98,20 @@ class TextArea : public FormField
     }
   }
 
-  void changeEnd(bool forceChanged = false) override
+  void changeEnd() override
   {
-    if (lvobj == nullptr) return;
+    // Clear extra focus outline setting from parent field
+    lv_obj_clear_state(parent->getLvObj(), LV_STATE_USER_1);
 
-    bool changed = false;
+    setEditMode(false);
+    hide();
+
     auto text = lv_textarea_get_text(lvobj);
     if (strncmp(value, text, length) != 0) {
-      changed = true;
-    }
-
-    if (changed || forceChanged) {
       strncpy(value, text, length);
       trim();
-      FormField::changeEnd();
-    } else if (cancelHandler) {
-      cancelHandler();
+      if (changeHandler) changeHandler();
     }
-  }
-
-  void onCancel() override
-  {
-    if (cancelHandler)
-      cancelHandler();
-    else
-      FormField::onCancel();
   }
 };
 
@@ -132,6 +130,10 @@ TextEdit::TextEdit(Window* parent, const rect_t& rect, char* text,
     }),
     updateHandler(updateHandler), text(text), length(length)
 {
+  // Extra focus outline setting to show outline border around TextArea
+  etx_obj_add_style(lvobj, styles->outline, LV_PART_MAIN | LV_STATE_USER_1);
+  etx_obj_add_style(lvobj, styles->outline_color_focus, LV_PART_MAIN | LV_STATE_USER_1);
+
   if (rect.w == 0) setWidth(EdgeTxStyles::EDIT_FLD_WIDTH);
 
   update();
@@ -152,25 +154,18 @@ void TextEdit::openEdit()
 {
   if (edit == nullptr) {
     edit = new TextArea(this,
-                        {-(PAD_MEDIUM + 2), -(PAD_BORDER * 2),
+                        {-(PAD_MEDIUM + PAD_BORDER), -(PAD_TINY + PAD_BORDER),
                           lv_obj_get_width(lvobj), lv_obj_get_height(lvobj)},
-                        text, length);
-    edit->setChangeHandler([=]() {
-      update();
-      if (updateHandler) updateHandler();
-      lv_group_focus_obj(lvobj);
-      edit->hide();
-    });
-    edit->setCancelHandler([=]() {
-      lv_group_focus_obj(lvobj);
-      edit->hide();
-    });
+                        text, length,
+                        [=]() {
+                          update();
+                          if (updateHandler) updateHandler();
+                        });
   }
-  edit->update();
-  edit->show();
-  lv_group_focus_obj(edit->getLvObj());
+  // Show focus outline around this field since TextArea will be clipped
+  lv_obj_add_state(lvobj, LV_STATE_USER_1);
+  edit->setExcludedChars(excludedChars);
   edit->openKeyboard();
-  lv_obj_add_state(lvobj, LV_STATE_FOCUSED);
 }
 
 void TextEdit::preview(bool edited, char* text, uint8_t length)
@@ -178,10 +173,12 @@ void TextEdit::preview(bool edited, char* text, uint8_t length)
   setWindowFlag(NO_FOCUS | NO_CLICK);
 
   edit = new TextArea(this,
-                      {-(PAD_MEDIUM + 2), -(PAD_BORDER * 2), width(), height()},
-                      text, length);
+                      {-(PAD_MEDIUM + PAD_BORDER), -(PAD_TINY + PAD_BORDER), width(), height()},
+                      text, length, nullptr);
   edit->setWindowFlag(NO_CLICK);
   lv_group_focus_obj(edit->getLvObj());
+  // Show focus outline around this field since TextArea will be clipped
+  lv_obj_add_state(lvobj, LV_STATE_USER_1);
   lv_obj_add_state(edit->getLvObj(), LV_STATE_FOCUSED);
   if (edited) lv_obj_add_state(edit->getLvObj(), LV_STATE_EDITED);
 }

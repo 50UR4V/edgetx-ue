@@ -144,11 +144,12 @@
 #define TR_AUX_SERIAL_MODES_9         "디버그"
 #define TR_AUX_SERIAL_MODES_10        "SpaceMouse"
 #define TR_AUX_SERIAL_MODES_11        "외부 모듈"
+#define TR_GLOBAL                     "전역"
 #define TR_SWTYPES_1                  "없음"
 #define TR_SWTYPES_2                  "토글"
 #define TR_SWTYPES_3                  "2단"
 #define TR_SWTYPES_4                  "3단"
-#define TR_SWTYPES_5                  "Global"
+#define TR_SWTYPES_5                  TR_GLOBAL
 #define TR_POTTYPES_1                 "없음"
 #define TR_POTTYPES_2                 "다이얼"
 #define TR_POTTYPES_3                 TR("클릭 다이얼", "중심 클릭 다이얼")
@@ -167,6 +168,11 @@
 #define TR_USBMODES_2                 TR("조이스틱", "조이스틱")
 #define TR_USBMODES_3                 TR("SD카드", "저장소")
 #define TR_USBMODES_4                 "시리얼"
+#define TR_MODEL_USBMODES_1           TR_GLOBAL
+#define TR_MODEL_USBMODES_2           TR_USBMODES_1
+#define TR_MODEL_USBMODES_3           TR_USBMODES_2
+#define TR_MODEL_USBMODES_4           TR_USBMODES_3
+#define TR_MODEL_USBMODES_5           TR_USBMODES_4
 #define TR_JACK_MODES_1               "선택 요청"
 #define TR_JACK_MODES_2               "오디오"
 #define TR_JACK_MODES_3               "트레이너"
@@ -197,7 +203,7 @@
 #define TR_CURVE_TYPES_1              "표준"
 #define TR_CURVE_TYPES_2              "사용자 정의"
 
-#define TR_ADCFILTERVALUES_1           "전역"
+#define TR_ADCFILTERVALUES_1           TR_GLOBAL
 #define TR_ADCFILTERVALUES_2           "끔"
 #define TR_ADCFILTERVALUES_3           "켬"
 
@@ -309,6 +315,14 @@
 #define TR_VTELEMUNIT_28               "us"
 #define TR_VTELEMUNIT_29               "km"
 #define TR_VTELEMUNIT_30               "dBm"
+#define TR_VTELEMUNIT_31               ""
+#define TR_VTELEMUNIT_32               ""
+#define TR_VTELEMUNIT_33               ""
+#define TR_VTELEMUNIT_34               ""
+#define TR_VTELEMUNIT_35               ""
+#define TR_VTELEMUNIT_36               "h"
+#define TR_VTELEMUNIT_37               "min"
+#define TR_VTELEMUNIT_38               "s"
 
 #define TR_VTELEMSCREENTYPE_1         "없음"
 #define TR_VTELEMSCREENTYPE_2         "숫자"
@@ -358,12 +372,15 @@
 
 #define TR_IMU_VSRCRAW_1            "기울기X"
 #define TR_IMU_VSRCRAW_2            "기울기Y"
+#define TR_IMU_VSRCRAW_3             "Accl"
 
 #define TR_CYC_VSRCRAW_1            "사이클릭1"
 #define TR_CYC_VSRCRAW_2            "사이클릭2"
 #define TR_CYC_VSRCRAW_3            "사이클릭3"
 
 #define TR_SRC_BATT                   "배터리"
+#define TR_SRC_BAT_CURRENT            "BatI"
+#define TR_SRC_BAT_POWER              "BatP"
 #define TR_SRC_TIME                   "시간"
 #define TR_SRC_GPS                    "GPS"
 #define	TR_SRC_LIGHT                  "Ambient light"
@@ -544,6 +561,11 @@
 #define TR_BATTERY_RANGE                  TR("배터리 범위", "배터리 측정 범위")
 #define TR_BATTERYCHARGING                "충전 중..."
 #define TR_BATTERYFULL                    "배터리 충전 완료"
+#define TR_CHARGE_DETECTING               "감지 중..."
+#define TR_CHARGE_TOPPING_OFF             "보충 충전 중..."
+#define TR_CHARGE_NOT_CHARGING            "충전 안 됨"
+#define TR_PRESS_RTN_TO_CLOSE             "RTN을 눌러 닫기"
+#define TR_PRESS_RTN_TO_POWER_OFF         "RTN을 눌러 전원 끄기"
 #define TR_BATTERYNONE                    "배터리 없음!"
 #define TR_BATTERYWARNING                 "배터리 부족"
 #define TR_INACTIVITYALARM                "무작동 경고"
@@ -553,6 +575,9 @@
 #define TR_TRAINER_SHUTDOWN_ALARM         TR("트레이너 상태 확인", "종료 시 트레이너 확인")
 #define TR_MODEL_STILL_POWERED            "모델 전원이 켜져 있음"
 #define TR_TRAINER_STILL_CONNECTED        TR("트레이너 연결됨", "트레이너 아직 연결됨")
+#define TR_TRAINER_JACK_MODE           "Trainer lead"
+#define TR_TRAINER_JACK_MODES_1        "Crossover"
+#define TR_TRAINER_JACK_MODES_2        "Standard"
 #define TR_USB_STILL_CONNECTED            "USB 연결 중"
 
 #define TR_MODEL_SHUTDOWN                 "모델을 종료할까요?"
@@ -566,6 +591,13 @@
 #define TR_PERSISTENT                   TR("유지", "값 유지")
 
 #define TR_BACKLIGHT_LABEL              "백라이트"
+#define TR_STATUS_LED                   "상태 LED"
+#define TR_STATUS_LED_ERROR             "오류"
+#define TR_STATUS_LED_READY             "준비됨"
+#define TR_STATUS_LED_EMIT              "송신 중"
+#define TR_STATUS_LED_COLORS_1          "빨강"
+#define TR_STATUS_LED_COLORS_2          "초록"
+#define TR_STATUS_LED_COLORS_3          "파랑"
 #define TR_STATUS                       "상태"
 #define TR_BLONBRIGHTNESS               "켜짐 밝기"
 #define TR_BLOFFBRIGHTNESS              "꺼짐 밝기"
@@ -721,12 +753,10 @@
 #define TR_MULTI_SERVOFREQ              TR("서보 속도", "서보 업데이트 속도")
 #define TR_MULTI_MAX_THROW              TR("최대 스로우", "최대 이동량 허용")
 #define TR_MULTI_RFCHAN                 TR("RF 채널", "RF 채널 선택")
-#define TR_AFHDS3_RX_FREQ               TR("수신기 주파수", "수신기 RF 주파수")
 #define TR_AFHDS3_ONE_TO_ONE_TELEMETRY  TR("단일/텔레메트리", "Unicast/텔레메트리 모드")
 #define TR_AFHDS3_ONE_TO_MANY           "멀티캐스트"
 
 #define TR_AFHDS3_ACTUAL_POWER          TR("실제 출력", "실제 RF 출력")
-#define TR_AFHDS3_POWER_SOURCE          TR("전원 소스", "전원 공급 방식")
 #define TR_IBUS2_SENSORS_MODE_ONLY     "Only in the iBUS2 mode can the sensors be set."
 #define TR_GPS_COORDS_FORMAT            TR("GPS 좌표", "좌표 표시 형식")
 #define TR_VARIO                        TR("바리오", "수직 속도계")
@@ -735,6 +765,8 @@
 #define TR_REPEAT_AT_ZERO               "제로에서 반복"
 #define TR_BATT_CALIB                   TR("배터리 보정", "배터리 전압 보정")
 #define TR_VOLTAGE                      TR("전압", "전압 소스")
+#define TR_MODULE_SENSOR_VOLTAGE       "전압"
+#define TR_MODULE_SENSOR_CURRENT       "전류"
 #define TR_SELECT_MODEL                 "모델 선택"
 #define TR_SELECT_MODE                  "모드 선택"
 #define TR_CREATE_MODEL                 "모델 생성"
@@ -799,6 +831,8 @@
 #define TR_SPECTRUM_ANALYSER_INT          "스펙트럼 분석 (내부)"
 #define TR_GHOST_MODULE_CONFIG         "Ghost module config"
 #define TR_GPS_MODEL_LOCATOR           "GPS model locator"
+#define TR_GPS_URI_STANDARD            "Standard"
+#define TR_GPS_URI_APPLE_MAPS          "Apple Maps"
 #define TR_REFRESH                     "Refresh"
 #define TR_SDCARD_FULL                    "SD 카드가 가득 찼습니다"
 
@@ -1315,6 +1349,7 @@
 #define TR_VOICE_SWEDISH                "스웨덴어"
 #define TR_VOICE_TAIWANESE              "대만어"
 #define TR_VOICE_JAPANESE               "일본어"
+#define TR_VOICE_ARABIC                 "아랍어"
 #define TR_VOICE_HEBREW                 "히브리어"
 #define TR_VOICE_UKRAINIAN              "우크라이나어"
 #define TR_VOICE_KOREAN                 "한국어"

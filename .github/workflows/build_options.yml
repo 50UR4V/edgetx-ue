@@ -1,0 +1,52 @@
+---
+name: Build option matrix
+on:
+  # The options change rarely: a weekly run and a run when the build files
+  # change keep them honest without spending runner time on every commit.
+  schedule:
+    - cron: '0 3 * * 1'
+  pull_request:
+    paths:
+      - '.github/workflows/build_options.yml'
+      - 'tools/build-options.sh'
+      - 'radio/src/CMakeLists.txt'
+      - 'radio/src/targets/common/arm/CMakeLists.txt'
+  workflow_dispatch:
+
+# The job only reads the repository
+permissions:
+  contents: read
+
+jobs:
+  options:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    container:
+      image: ghcr.io/edgetx/edgetx-dev:latest
+      volumes:
+        - ${{ github.workspace }}:/src
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # One 512 KB B&W radio and one colour radio
+          - name: x7
+            flags: -DPCB=X7
+            known_failures: ""
+          # GUI=NO links on the B&W radios; the colour GUI is not separated yet
+          - name: tx16s
+            flags: -DPCB=X10 -DPCBREV=TX16S
+            known_failures: headless
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          # the build scripts get no token left in the checkout
+          persist-credentials: false
+
+      - name: Build each option off
+        env:
+          KNOWN_FAILURES: ${{ matrix.known_failures }}
+        run: tools/build-options.sh "${{ matrix.flags }}"

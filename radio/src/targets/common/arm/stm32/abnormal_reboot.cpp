@@ -84,6 +84,34 @@ uint32_t abnormalRebootGetCause()
   return _reboot_cause;
 }
 
+#if !defined(BOOT)
+// RTC backup register 3: registers 0 to 2 are taken (legacy reset requests,
+// RTC calibration). Backup registers keep their value through every reset
+// and, on the RTC battery, through power off: hence the read-and-clear.
+// Written directly: the F2 build does not link the HAL RTC extension.
+#if defined(TAMP)
+  #define _CHECKS_HOLD_REG TAMP->BKP3R
+#else
+  #define _CHECKS_HOLD_REG RTC->BKP3R
+#endif
+
+constexpr uint32_t _CHECKS_HOLD = 0x48454C44; // "HELD"
+
+void abnormalRebootSetChecksHold(bool held)
+{
+  // rtcInit() opened the backup domain; a board that has not gets no record
+  // and restarts as before
+  _CHECKS_HOLD_REG = held ? _CHECKS_HOLD : 0;
+}
+
+bool abnormalRebootTakeChecksHold()
+{
+  bool held = (_CHECKS_HOLD_REG == _CHECKS_HOLD);
+  _CHECKS_HOLD_REG = 0;
+  return held;
+}
+#endif
+
 uint32_t abnormalRebootGetCmd()
 {
   return _reboot_cmd;

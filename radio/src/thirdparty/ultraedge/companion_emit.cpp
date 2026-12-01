@@ -274,6 +274,22 @@ static uint32_t ueAuxModeCaps() { return ueAux1Exists() ? (uint32_t)ultraedge::C
 
 using namespace ultraedge;
 
+// ue3x-sec (security review 2026-11-21, S-02): the rules for what arrives from the link live in ue3x_sec.h, where the
+// native tests run them. Here: their inputs. [ue3x-sec]
+#include "compat/ue3x_sec.h"   // ue3x-sec
+#include "compat/ue3x_alerts.h"   // ue3x-alerts
+#include "model_init.h"   // ue3x-sec: applyDefaultTemplate (a push that left no model to go back to)
+// ue3x-sec (S-02): may a receiver be listening to this radio right now? Telemetry is coming in, or a module is binding
+// or range-checking (owner 2026-11-21: not the stick position). While this is true the "dangerous few" requests are [ue3x-sec]
+// refused with NACK_UNSAFE (ue3xsec::cfgRefusedWhileLive and the message handlers below). The one place that decides it.
+static bool ueModelMayBeLive()   // ue3x-sec
+{   // ue3x-sec
+  bool bindOrRange = false;   // ue3x-sec
+  for (uint8_t mod = 0; mod < NUM_MODULES; mod++)   // ue3x-sec
+    if (moduleState[mod].mode == MODULE_MODE_BIND || moduleState[mod].mode == MODULE_MODE_RANGECHECK) bindOrRange = true;   // ue3x-sec
+  return ue3xsec::modelMayBeLive(TELEMETRY_STREAMING(), bindOrRange);   // ue3x-sec
+}   // ue3x-sec
+
 // ---- Config field registry --------------------------------------------------
 // Typed-field access (docs/06-config-prd.md). Each field: a getter that fills a
 // CONFIG_VALUE payload, and a validating setter. This list is the safety
@@ -313,9 +329,9 @@ static size_t cfgGetOutput(uint16_t id, uint8_t* out) {
   LimitData* ld = &g_model.limitData[ch];
   switch (sub) {
     case OUT_REVERSE: { uint8_t b = ld->revert ? 1 : 0; return cfgValuePayload(id, T_BOOL, &b, 1, out); }
-    case OUT_SUBTRIM: { int16_t p = (int16_t)(ld->offset / 10); uint8_t b[2]; putI16(b, p); return cfgValuePayload(id, T_I16, b, 2, out); }
-    case OUT_MIN:     { int16_t p = (int16_t)(((int)ld->min - 1000) / 10); uint8_t b[2]; putI16(b, p); return cfgValuePayload(id, T_I16, b, 2, out); }
-    case OUT_MAX:     { int16_t p = (int16_t)(((int)ld->max + 1000) / 10); uint8_t b[2]; putI16(b, p); return cfgValuePayload(id, T_I16, b, 2, out); }
+    case OUT_SUBTRIM: { int16_t p = (int16_t)(ue3xLimitToLegacy(ld->offset) / 10); uint8_t b[2]; putI16(b, p); return cfgValuePayload(id, T_I16, b, 2, out); }   // ue3x-arena
+    case OUT_MIN:     { int16_t p = (int16_t)((ue3xLimitToLegacy(ld->min) - 1000) / 10); uint8_t b[2]; putI16(b, p); return cfgValuePayload(id, T_I16, b, 2, out); }   // ue3x-arena
+    case OUT_MAX:     { int16_t p = (int16_t)((ue3xLimitToLegacy(ld->max) + 1000) / 10); uint8_t b[2]; putI16(b, p); return cfgValuePayload(id, T_I16, b, 2, out); }   // ue3x-arena
     case OUT_NAME:    { char tmp[LEN_CHANNEL_NAME]; size_t n = strTrim(ld->name, LEN_CHANNEL_NAME, tmp); return cfgValuePayload(id, T_STR, (const uint8_t*)tmp, (uint8_t)n, out); }
     case OUT_CURVE:   { int16_t v = (int16_t)ld->curve; uint8_t b[2]; putI16(b, v); return cfgValuePayload(id, T_I16, b, 2, out); }
     case OUT_PPMCENTER:{ int16_t v = (int16_t)(PPM_CENTER + ld->ppmCenter); uint8_t b[2]; putI16(b, v); return cfgValuePayload(id, T_I16, b, 2, out); }
@@ -330,9 +346,9 @@ static uint8_t cfgSetOutput(uint16_t id, uint8_t type, const uint8_t* data, uint
   LimitData* ld = &g_model.limitData[ch];
   switch (sub) {
     case OUT_REVERSE: { if (type != T_BOOL || len != 1) return NACK_BAD_TYPE; ld->revert = data[0] ? 1 : 0; storageDirty(EE_MODEL); return 0; }
-    case OUT_SUBTRIM: { if (type != T_I16 || len != 2) return NACK_BAD_TYPE; int16_t p = (int16_t)(data[0] | (data[1] << 8)); if (p < -100 || p > 100) return NACK_OUT_OF_RANGE; ld->offset = (int)p * 10; storageDirty(EE_MODEL); return 0; }
-    case OUT_MIN:     { if (type != T_I16 || len != 2) return NACK_BAD_TYPE; int16_t p = (int16_t)(data[0] | (data[1] << 8)); if (p < -150 || p > 0)   return NACK_OUT_OF_RANGE; ld->min = (int)p * 10 + 1000; storageDirty(EE_MODEL); return 0; }
-    case OUT_MAX:     { if (type != T_I16 || len != 2) return NACK_BAD_TYPE; int16_t p = (int16_t)(data[0] | (data[1] << 8)); if (p < 0 || p > 150)    return NACK_OUT_OF_RANGE; ld->max = (int)p * 10 - 1000; storageDirty(EE_MODEL); return 0; }
+    case OUT_SUBTRIM: { if (type != T_I16 || len != 2) return NACK_BAD_TYPE; int16_t p = (int16_t)(data[0] | (data[1] << 8)); if (p < -100 || p > 100) return NACK_OUT_OF_RANGE; ld->offset.setNumeric((int16_t)(p * 10)); storageDirty(EE_MODEL); return 0; }   // ue3x-arena
+    case OUT_MIN:     { if (type != T_I16 || len != 2) return NACK_BAD_TYPE; int16_t p = (int16_t)(data[0] | (data[1] << 8)); if (p < -150 || p > 0)   return NACK_OUT_OF_RANGE; ld->min.setNumeric((int16_t)(p * 10 + 1000)); storageDirty(EE_MODEL); return 0; }   // ue3x-arena
+    case OUT_MAX:     { if (type != T_I16 || len != 2) return NACK_BAD_TYPE; int16_t p = (int16_t)(data[0] | (data[1] << 8)); if (p < 0 || p > 150)    return NACK_OUT_OF_RANGE; ld->max.setNumeric((int16_t)(p * 10 - 1000)); storageDirty(EE_MODEL); return 0; }   // ue3x-arena
     case OUT_NAME:    { if (type != T_STR) return NACK_BAD_TYPE; if (len > LEN_CHANNEL_NAME) return NACK_BAD_LENGTH; for (uint8_t i=0;i<LEN_CHANNEL_NAME;++i) ld->name[i] = (i<len)?(char)data[i]:' '; storageDirty(EE_MODEL); return 0; }
     case OUT_CURVE:   { if (type != T_I16 || len != 2) return NACK_BAD_TYPE; int16_t v = (int16_t)(data[0] | (data[1] << 8)); if (v < -MAX_CURVES || v > MAX_CURVES) return NACK_OUT_OF_RANGE; ld->curve = (int8_t)v; storageDirty(EE_MODEL); return 0; }
     case OUT_PPMCENTER:{ if (type != T_I16 || len != 2) return NACK_BAD_TYPE; int16_t v = (int16_t)(data[0] | (data[1] << 8)); int c = (int)v - PPM_CENTER; if (c < -500 || c > 500) return NACK_OUT_OF_RANGE; ld->ppmCenter = c; storageDirty(EE_MODEL); return 0; }
@@ -357,7 +373,7 @@ static size_t cfgGetTimer(uint16_t id, uint8_t* out) {
     case TMR_COUNTDOWN:{ uint8_t b = (uint8_t)(t->countdownBeep & 0x03); return cfgValuePayload(id, T_ENUM, &b, 1, out); }
     case TMR_PERSIST: { uint8_t b = (uint8_t)(t->persistent & 0x03); if (b>2) b=0; return cfgValuePayload(id, T_ENUM, &b, 1, out); }
     case TMR_DIR:     { uint8_t b = t->showElapsed ? 1 : 0; return cfgValuePayload(id, T_ENUM, &b, 1, out); }
-    case TMR_SWITCH:  { int16_t v = (int16_t)t->swtch; uint8_t b[2] = {(uint8_t)(v&0xFF),(uint8_t)((uint16_t)v>>8)}; return cfgValuePayload(id, T_I16, b, 2, out); }   // s31
+    case TMR_SWITCH:  { int16_t v = (int16_t)ue3xSwToWire(t->swtch) /* ue3x-arena */; uint8_t b[2] = {(uint8_t)(v&0xFF),(uint8_t)((uint16_t)v>>8)}; return cfgValuePayload(id, T_I16, b, 2, out); }   // s31
     default: return 0;
   }
 }
@@ -400,7 +416,7 @@ static uint8_t cfgSetTimer(uint16_t id, uint8_t type, const uint8_t* data, uint8
     case TMR_PERSIST: { if (type != T_ENUM || len != 1) return NACK_BAD_TYPE; if (data[0] > 2) return NACK_OUT_OF_RANGE; t->persistent = data[0]; storageDirty(EE_MODEL); return 0; }
     case TMR_DIR:     { if (type != T_ENUM || len != 1) return NACK_BAD_TYPE; if (data[0] > 1) return NACK_OUT_OF_RANGE; t->showElapsed = data[0] ? 1 : 0; storageDirty(EE_MODEL); return 0; }
     case TMR_SWITCH:  { if (type != T_I16 || len != 2) return NACK_BAD_TYPE; int16_t v = (int16_t)(data[0]|(data[1]<<8));   // s31: EdgeTX's timer switch range
-                        if (v < SWSRC_FIRST_IN_MIXES || v > SWSRC_LAST_IN_MIXES) return NACK_OUT_OF_RANGE; t->swtch = v; storageDirty(EE_MODEL); return 0; }
+                        if (v < SWSRC_FIRST_IN_MIXES || v > SWSRC_LAST_IN_MIXES) return NACK_OUT_OF_RANGE; t->swtch = ue3xSwFromWire(v); storageDirty(EE_MODEL); return 0; }   // ue3x-arena
     default: return NACK_UNKNOWN_FIELD;
   }
 }
@@ -454,53 +470,53 @@ static inline uint16_t itemOf(uint16_t id, uint16_t base){ return (uint16_t)((id
 static inline uint8_t  subOf (uint16_t id, uint16_t base){ return (uint8_t)((id-base)%ITEM_STRIDE); }
 
 // ---- Inputs (ExpoData) ----
-static size_t inGet(uint16_t id, uint8_t* out){ uint16_t i=itemOf(id,CFG_INPUT_BASE); if(i>=MAX_EXPOS) return 0; ExpoData* e=&g_model.expoData[i];
+static size_t inGet(uint16_t id, uint8_t* out){ uint16_t i=itemOf(id,CFG_INPUT_BASE); if(i>=MAX_EXPOS) return 0; ExpoData* e=ue3xExpo((uint8_t)i);   // ue3x-arena
   switch(subOf(id,CFG_INPUT_BASE)){
     case IN_NAME:  return vStr(id,e->name,LEN_EXPOMIX_NAME,out);
-    case IN_WEIGHT:return vNumVal(id,(uint16_t)e->weight,out);
-    case IN_OFFSET:return vNumVal(id,(uint16_t)e->offset,out);
-    case IN_SRC:   return vI16(id,(int16_t)e->srcRaw,out);
-    case IN_SWITCH:return vI16(id,(int16_t)e->swtch,out);
-    case IN_CURVE: return vI16(id,(int16_t)e->curve.value,out);
+    case IN_WEIGHT:return vNumVal(id,ue3xVosToRaw(e->weight),out);   // ue3x-arena
+    case IN_OFFSET:return vNumVal(id,ue3xVosToRaw(e->offset),out);   // ue3x-arena
+    case IN_SRC:   return vI16(id,(int16_t)ue3xSrcToWire(e->srcRaw),out);   // ue3x-arena
+    case IN_SWITCH:return vI16(id,(int16_t)ue3xSwToWire(e->swtch),out);   // ue3x-arena
+    case IN_CURVE: return vI16(id,(int16_t)ue3xCurveValToRaw(e->curve),out);   // ue3x-arena
     case IN_LINE_CH:return vU16(id,(uint16_t)e->chn,out);
     default: return 0; } }
-static uint8_t inSet(uint16_t id, uint8_t t, const uint8_t* d, uint8_t len){ uint16_t i=itemOf(id,CFG_INPUT_BASE); if(i>=MAX_EXPOS) return NACK_UNKNOWN_FIELD; ExpoData* e=&g_model.expoData[i];
+static uint8_t inSet(uint16_t id, uint8_t t, const uint8_t* d, uint8_t len){ uint16_t i=itemOf(id,CFG_INPUT_BASE); if(i>=MAX_EXPOS) return NACK_UNKNOWN_FIELD; ExpoData* e=ue3xExpoW((uint8_t)i); if(!e) return NACK_OUT_OF_RANGE;   // ue3x-arena
   switch(subOf(id,CFG_INPUT_BASE)){
     case IN_NAME:  return setStrField(e->name,LEN_EXPOMIX_NAME,t,d,len);
-    case IN_WEIGHT:{uint16_t raw; uint8_t rc=setNumVal(t,d,len,-100,100,&raw); if(rc)return rc; e->weight=raw; storageDirty(EE_MODEL); return 0;}
-    case IN_OFFSET:{uint16_t raw; uint8_t rc=setNumVal(t,d,len,-100,100,&raw); if(rc)return rc; e->offset=raw; storageDirty(EE_MODEL); return 0;}
-    case IN_SRC:   if(t!=T_I16||len!=2)return NACK_BAD_TYPE; e->srcRaw=rdI16(d); storageDirty(EE_MODEL); return 0;
-    case IN_SWITCH:if(t!=T_I16||len!=2)return NACK_BAD_TYPE; e->swtch=rdI16(d); storageDirty(EE_MODEL); return 0;
-    case IN_CURVE: if(t!=T_I16||len!=2)return NACK_BAD_TYPE; e->curve.value=rdI16(d); storageDirty(EE_MODEL); return 0;
+    case IN_WEIGHT:{uint16_t raw; uint8_t rc=setNumVal(t,d,len,-100,100,&raw); if(rc)return rc; e->weight=ue3xVosFromRaw(raw); storageDirty(EE_MODEL); return 0;}   // ue3x-arena
+    case IN_OFFSET:{uint16_t raw; uint8_t rc=setNumVal(t,d,len,-100,100,&raw); if(rc)return rc; e->offset=ue3xVosFromRaw(raw); storageDirty(EE_MODEL); return 0;}   // ue3x-arena
+    case IN_SRC:   if(t!=T_I16||len!=2)return NACK_BAD_TYPE; e->srcRaw=ue3xSrcFromWire(rdI16(d)); storageDirty(EE_MODEL); return 0;   // ue3x-arena
+    case IN_SWITCH:if(t!=T_I16||len!=2)return NACK_BAD_TYPE; e->swtch=ue3xSwFromWire(rdI16(d)); storageDirty(EE_MODEL); return 0;   // ue3x-arena
+    case IN_CURVE: if(t!=T_I16||len!=2)return NACK_BAD_TYPE; ue3xCurveValFromRaw(e->curve,(uint16_t)rdI16(d)&0x7FF); storageDirty(EE_MODEL); return 0;   // ue3x-arena
     default: return NACK_UNKNOWN_FIELD; } }
 
 // ---- Mixes (MixData) ----
-static size_t mxGet(uint16_t id, uint8_t* out){ uint16_t i=itemOf(id,CFG_MIX_BASE); if(i>=MAX_MIXERS) return 0; MixData* m=&g_model.mixData[i];
+static size_t mxGet(uint16_t id, uint8_t* out){ uint16_t i=itemOf(id,CFG_MIX_BASE); if(i>=MAX_MIXERS) return 0; MixData* m=ue3xMix((uint8_t)i);   // ue3x-arena
   switch(subOf(id,CFG_MIX_BASE)){
     case MX_NAME:  return vStr(id,m->name,LEN_EXPOMIX_NAME,out);
-    case MX_WEIGHT:return vNumVal(id,(uint16_t)m->weight,out);
-    case MX_OFFSET:return vNumVal(id,(uint16_t)m->offset,out);
-    case MX_SRC:   return vI16(id,(int16_t)m->srcRaw,out);
+    case MX_WEIGHT:return vNumVal(id,ue3xVosToRaw(m->weight),out);   // ue3x-arena
+    case MX_OFFSET:return vNumVal(id,ue3xVosToRaw(m->offset),out);   // ue3x-arena
+    case MX_SRC:   return vI16(id,(int16_t)ue3xSrcToWire(m->srcRaw),out);   // ue3x-arena
     case MX_DESTCH:return vU16(id,(uint16_t)(m->destCh+1),out);
-    case MX_SWITCH:return vI16(id,(int16_t)m->swtch,out);
+    case MX_SWITCH:return vI16(id,(int16_t)ue3xSwToWire(m->swtch),out);   // ue3x-arena
     case MX_MULT:  return vEnum(id,(uint8_t)m->mltpx,out);
-    case MX_CURVE: return vI16(id,(int16_t)m->curve.value,out);
+    case MX_CURVE: return vI16(id,(int16_t)ue3xCurveValToRaw(m->curve),out);   // ue3x-arena
     default: return 0; } }
-static uint8_t mxSet(uint16_t id, uint8_t t, const uint8_t* d, uint8_t len){ uint16_t i=itemOf(id,CFG_MIX_BASE); if(i>=MAX_MIXERS) return NACK_UNKNOWN_FIELD; MixData* m=&g_model.mixData[i];
+static uint8_t mxSet(uint16_t id, uint8_t t, const uint8_t* d, uint8_t len){ uint16_t i=itemOf(id,CFG_MIX_BASE); if(i>=MAX_MIXERS) return NACK_UNKNOWN_FIELD; MixData* m=ue3xMixW((uint8_t)i); if(!m) return NACK_OUT_OF_RANGE;   // ue3x-arena
   switch(subOf(id,CFG_MIX_BASE)){
     case MX_NAME:  return setStrField(m->name,LEN_EXPOMIX_NAME,t,d,len);
-    case MX_WEIGHT:{uint16_t raw; uint8_t rc=setNumVal(t,d,len,MIX_WEIGHT_MIN,MIX_WEIGHT_MAX,&raw); if(rc)return rc; m->weight=raw; storageDirty(EE_MODEL); return 0;}
-    case MX_OFFSET:{uint16_t raw; uint8_t rc=setNumVal(t,d,len,MIX_OFFSET_MIN,MIX_OFFSET_MAX,&raw); if(rc)return rc; m->offset=raw; storageDirty(EE_MODEL); return 0;}
-    case MX_SRC:   if(t!=T_I16||len!=2)return NACK_BAD_TYPE; m->srcRaw=rdI16(d); storageDirty(EE_MODEL); return 0;
+    case MX_WEIGHT:{uint16_t raw; uint8_t rc=setNumVal(t,d,len,MIX_WEIGHT_MIN,MIX_WEIGHT_MAX,&raw); if(rc)return rc; m->weight=ue3xVosFromRaw(raw); storageDirty(EE_MODEL); return 0;}   // ue3x-arena
+    case MX_OFFSET:{uint16_t raw; uint8_t rc=setNumVal(t,d,len,MIX_OFFSET_MIN,MIX_OFFSET_MAX,&raw); if(rc)return rc; m->offset=ue3xVosFromRaw(raw); storageDirty(EE_MODEL); return 0;}   // ue3x-arena
+    case MX_SRC:   if(t!=T_I16||len!=2)return NACK_BAD_TYPE; m->srcRaw=ue3xSrcFromWire(rdI16(d)); storageDirty(EE_MODEL); return 0;   // ue3x-arena
     case MX_DESTCH:if(t!=T_U16||len!=2)return NACK_BAD_TYPE;{uint16_t v=d[0]|(d[1]<<8); if(v<1||v>OUT_CHANNELS)return NACK_OUT_OF_RANGE; m->destCh=v-1;} storageDirty(EE_MODEL); return 0;
-    case MX_SWITCH:if(t!=T_I16||len!=2)return NACK_BAD_TYPE; m->swtch=rdI16(d); storageDirty(EE_MODEL); return 0;
+    case MX_SWITCH:if(t!=T_I16||len!=2)return NACK_BAD_TYPE; m->swtch=ue3xSwFromWire(rdI16(d)); storageDirty(EE_MODEL); return 0;   // ue3x-arena
     case MX_MULT:  if(t!=T_ENUM||len!=1)return NACK_BAD_TYPE; if(d[0]>2)return NACK_OUT_OF_RANGE; m->mltpx=d[0]; storageDirty(EE_MODEL); return 0;
     // s25 (ADR-0028/L2.2): MX_CURVE retired — it wrote a raw int16 into the 11-bit SourceNumVal. Curves are edited
     // through the model file now; the typed setter answers "unknown field".
     default: return NACK_UNKNOWN_FIELD; } }
 
 // ---- Curves (CurveHeader) ----
-static size_t cvGet(uint16_t id, uint8_t* out){ uint16_t i=itemOf(id,CFG_CURVE_BASE); if(i>=MAX_CURVES) return 0; CurveHeader* c=&g_model.curves[i];
+static size_t cvGet(uint16_t id, uint8_t* out){ uint16_t i=itemOf(id,CFG_CURVE_BASE); if(i>=MAX_CURVES) return 0; CurveHeader* c=ue3xCurve((uint8_t)i);   // ue3x-arena
   switch(subOf(id,CFG_CURVE_BASE)){
     case CV_NAME:  return vStr(id,c->name,LEN_CURVE_NAME,out);
     case CV_TYPE:  return vEnum(id,(uint8_t)c->type,out);
@@ -509,47 +525,47 @@ static size_t cvGet(uint16_t id, uint8_t* out){ uint16_t i=itemOf(id,CFG_CURVE_B
     default: {
       uint8_t sub=subOf(id,CFG_CURVE_BASE);
       if (sub>=CV_PT0 && sub<CV_PT0+MAX_POINTS_PER_CURVE) {   // curve point Y-value (docs/13)
-        uint8_t pt=(uint8_t)(sub-CV_PT0); if (pt>=getCurvePoints(i)) return 0;
-        int8_t* pts=curveAddress(i); return vI16(id,(int16_t)pts[pt],out);
+        uint8_t pt=(uint8_t)(sub-CV_PT0); if (pt>=ue3xCurvePoints((uint8_t)i)) return 0;   // ue3x-arena
+        return vI16(id,(int16_t)ue3xCurvePointY((uint8_t)i,pt),out);   // ue3x-arena
       }
       return 0; } } }
-static uint8_t cvSet(uint16_t id, uint8_t t, const uint8_t* d, uint8_t len){ uint16_t i=itemOf(id,CFG_CURVE_BASE); if(i>=MAX_CURVES) return NACK_UNKNOWN_FIELD; CurveHeader* c=&g_model.curves[i];
+static uint8_t cvSet(uint16_t id, uint8_t t, const uint8_t* d, uint8_t len){ uint16_t i=itemOf(id,CFG_CURVE_BASE); if(i>=MAX_CURVES) return NACK_UNKNOWN_FIELD; CurveHeader* c=ue3xCurve((uint8_t)i);   // ue3x-arena: read view; the setters below take ue3xCurveW
   switch(subOf(id,CFG_CURVE_BASE)){
-    case CV_NAME:  return setStrField(c->name,LEN_CURVE_NAME,t,d,len);
+    case CV_NAME:  if(!(c=ue3xCurveW((uint8_t)i))) return NACK_OUT_OF_RANGE; return setStrField(c->name,LEN_CURVE_NAME,t,d,len);   // ue3x-arena
     // s25: CV_TYPE / CV_POINTS retired — changing type/count without EdgeTX moveCurve() shifted every later curve's
     // points (corruption). The app edits curves whole via the model file (CurveSet).
     case CV_TYPE: case CV_POINTS: return NACK_UNKNOWN_FIELD;
-    case CV_SMOOTH:if(t!=T_BOOL||len!=1)return NACK_BAD_TYPE; c->smooth=d[0]?1:0; storageDirty(EE_MODEL); return 0;
+    case CV_SMOOTH:if(t!=T_BOOL||len!=1)return NACK_BAD_TYPE; if(!(c=ue3xCurveW((uint8_t)i))) return NACK_OUT_OF_RANGE; c->smooth=d[0]?1:0; storageDirty(EE_MODEL); return 0;   // ue3x-arena
     default: {
       uint8_t sub=subOf(id,CFG_CURVE_BASE);
       if (sub>=CV_PT0 && sub<CV_PT0+MAX_POINTS_PER_CURVE) {   // curve point Y-value (docs/13)
-        uint8_t pt=(uint8_t)(sub-CV_PT0); if (pt>=getCurvePoints(i)) return NACK_OUT_OF_RANGE;
+        uint8_t pt=(uint8_t)(sub-CV_PT0); if (pt>=ue3xCurvePoints((uint8_t)i)) return NACK_OUT_OF_RANGE;   // ue3x-arena
         if (t!=T_I16||len!=2) return NACK_BAD_TYPE;
         int16_t y=rdI16(d); if (y<-100||y>100) return NACK_OUT_OF_RANGE;
-        curveAddress(i)[pt]=(int8_t)y; storageDirty(EE_MODEL); return 0;
+        if(!ue3xCurveW((uint8_t)i)) return NACK_OUT_OF_RANGE; curveAddress(i)[pt]=(int8_t)y; storageDirty(EE_MODEL); return 0;   // ue3x-arena
       }
       return NACK_UNKNOWN_FIELD; } } }
 
 // ---- Logical switches (LogicalSwitchData) ----
-static size_t lsGet(uint16_t id, uint8_t* out){ uint16_t i=itemOf(id,CFG_LS_BASE); if(i>=MAX_LOGICAL_SWITCHES) return 0; LogicalSwitchData* s=&g_model.logicalSw[i];
+static size_t lsGet(uint16_t id, uint8_t* out){ uint16_t i=itemOf(id,CFG_LS_BASE); if(i>=MAX_LOGICAL_SWITCHES) return 0; LogicalSwitchData* s=lswAddress((uint8_t)i);   // ue3x-arena
   switch(subOf(id,CFG_LS_BASE)){
     case LS_FUNC:    return vI16(id,(int16_t)s->func,out);
-    case LS_V1:      return vI16(id,(int16_t)s->v1,out);
-    case LS_V2:      return vI16(id,(int16_t)s->v2,out);
+    case LS_V1:      return vI16(id,ue3xLsValToWire(s,false),out);   // ue3x-arena
+    case LS_V2:      return vI16(id,ue3xLsValToWire(s,true),out);   // ue3x-arena
     case LS_V3:      return vI16(id,(int16_t)s->v3,out);
-    case LS_AND:     return vI16(id,(int16_t)s->andsw,out);
+    case LS_AND:     return vI16(id,(int16_t)ue3xSwToWire(s->andsw),out);   // ue3x-arena
     case LS_DELAY:   return vU16(id,(uint16_t)s->delay,out);
     case LS_DURATION:return vU16(id,(uint16_t)s->duration,out);
     default: return 0; } }
-static uint8_t lsSet(uint16_t id, uint8_t t, const uint8_t* d, uint8_t len){ uint16_t i=itemOf(id,CFG_LS_BASE); if(i>=MAX_LOGICAL_SWITCHES) return NACK_UNKNOWN_FIELD; LogicalSwitchData* s=&g_model.logicalSw[i];
+static uint8_t lsSet(uint16_t id, uint8_t t, const uint8_t* d, uint8_t len){ uint16_t i=itemOf(id,CFG_LS_BASE); if(i>=MAX_LOGICAL_SWITCHES) return NACK_UNKNOWN_FIELD; LogicalSwitchData* s=lswAddress((uint8_t)i);   // ue3x-arena: read view; the setters below take ue3xLswW
   switch(subOf(id,CFG_LS_BASE)){
     case LS_FUNC:    return NACK_UNKNOWN_FIELD;   // s25: retired — no operand reset on a function change (model file now)
-    case LS_V1:      if(t!=T_I16||len!=2)return NACK_BAD_TYPE; s->v1=rdI16(d); storageDirty(EE_MODEL); return 0;
-    case LS_V2:      if(t!=T_I16||len!=2)return NACK_BAD_TYPE; s->v2=rdI16(d); storageDirty(EE_MODEL); return 0;
-    case LS_V3:      if(t!=T_I16||len!=2)return NACK_BAD_TYPE; s->v3=rdI16(d); storageDirty(EE_MODEL); return 0;
-    case LS_AND:     if(t!=T_I16||len!=2)return NACK_BAD_TYPE; s->andsw=rdI16(d); storageDirty(EE_MODEL); return 0;
-    case LS_DELAY:   if(t!=T_U16||len!=2)return NACK_BAD_TYPE; s->delay=(uint8_t)(d[0]|(d[1]<<8)); storageDirty(EE_MODEL); return 0;
-    case LS_DURATION:if(t!=T_U16||len!=2)return NACK_BAD_TYPE; s->duration=(uint8_t)(d[0]|(d[1]<<8)); storageDirty(EE_MODEL); return 0;
+    case LS_V1:      if(t!=T_I16||len!=2)return NACK_BAD_TYPE; if(!(s=ue3xLswW((uint8_t)i))) return NACK_OUT_OF_RANGE; ue3xLsValFromWire(s,false,rdI16(d)); storageDirty(EE_MODEL); return 0;   // ue3x-arena
+    case LS_V2:      if(t!=T_I16||len!=2)return NACK_BAD_TYPE; if(!(s=ue3xLswW((uint8_t)i))) return NACK_OUT_OF_RANGE; ue3xLsValFromWire(s,true,rdI16(d)); storageDirty(EE_MODEL); return 0;   // ue3x-arena
+    case LS_V3:      if(t!=T_I16||len!=2)return NACK_BAD_TYPE; if(!(s=ue3xLswW((uint8_t)i))) return NACK_OUT_OF_RANGE; /* ue3x-arena */ s->v3=rdI16(d); storageDirty(EE_MODEL); return 0;
+    case LS_AND:     if(t!=T_I16||len!=2)return NACK_BAD_TYPE; if(!(s=ue3xLswW((uint8_t)i))) return NACK_OUT_OF_RANGE; s->andsw=ue3xSwFromWire(rdI16(d)); /* ue3x-arena */ storageDirty(EE_MODEL); return 0;
+    case LS_DELAY:   if(t!=T_U16||len!=2)return NACK_BAD_TYPE; if(!(s=ue3xLswW((uint8_t)i))) return NACK_OUT_OF_RANGE; /* ue3x-arena */ s->delay=(uint8_t)(d[0]|(d[1]<<8)); storageDirty(EE_MODEL); return 0;
+    case LS_DURATION:if(t!=T_U16||len!=2)return NACK_BAD_TYPE; if(!(s=ue3xLswW((uint8_t)i))) return NACK_OUT_OF_RANGE; /* ue3x-arena */ s->duration=(uint8_t)(d[0]|(d[1]<<8)); storageDirty(EE_MODEL); return 0;
     default: return NACK_UNKNOWN_FIELD; } }
 
 // ---- Special functions (CustomFunctionData) ----
@@ -576,26 +592,26 @@ static SfParamKind sfParamKind(uint8_t func){
     default: return SFP_NONE;
   }
 }
-static size_t sfGet(uint16_t id, uint8_t* out){ uint16_t i=itemOf(id,CFG_SF_BASE); if(i>=MAX_SPECIAL_FUNCTIONS) return 0; CustomFunctionData* c=&g_model.customFn[i];
+static size_t sfGet(uint16_t id, uint8_t* out){ uint16_t i=itemOf(id,CFG_SF_BASE); if(i>=MAX_SPECIAL_FUNCTIONS) return 0; CustomFunctionData* c=customFnAddress((uint8_t)i);   // ue3x-arena
   SfParamKind k=sfParamKind((uint8_t)c->func);
   switch(subOf(id,CFG_SF_BASE)){
-    case SF_SWITCH:return vI16(id,(int16_t)c->swtch,out);
+    case SF_SWITCH:return vI16(id,(int16_t)ue3xSwToWire(c->swtch),out);   // ue3x-arena
     case SF_FUNC:  return vEnum(id,(uint8_t)c->func,out);
     case SF_REPEAT:return vI16(id,(int16_t)c->repeat,out);
     case SF_ENABLE:return vBool(id,c->active,out);
     case SF_PARAM:
       if(k==SFP_FILE)  return vStr(id,c->play.name,sizeof(c->play.name),out);
-      if(k==SFP_SOUND||k==SFP_RESET||k==SFP_MODULE) return vEnum(id,(uint8_t)c->all.val,out);
+      if(k==SFP_SOUND||k==SFP_RESET||k==SFP_MODULE) return vEnum(id,(uint8_t)CFN_PARAM(c),out);   // ue3x-arena
       if(k==SFP_NONE)  return 0;
-      return vI16(id,(int16_t)c->all.val,out);           // SOURCE(T_REF)/HAPTIC/SCREEN/CH/TIMER/GVAR value
+      return vI16(id,ue3xSfValToWire(c),out);              // SOURCE(T_REF)/HAPTIC/SCREEN/CH/TIMER/GVAR value  ue3x-arena
     case SF_PARAM2:
       if(k==SFP_CHVAL||k==SFP_TIMERVAL||k==SFP_GVAR) return vI16(id,(int16_t)c->all.param,out);
       return 0;
     default: return 0; } }
-static uint8_t sfSet(uint16_t id, uint8_t t, const uint8_t* d, uint8_t len){ uint16_t i=itemOf(id,CFG_SF_BASE); if(i>=MAX_SPECIAL_FUNCTIONS) return NACK_UNKNOWN_FIELD; CustomFunctionData* c=&g_model.customFn[i];
+static uint8_t sfSetField(uint16_t id, uint8_t t, const uint8_t* d, uint8_t len){ uint16_t i=itemOf(id,CFG_SF_BASE); if(i>=MAX_SPECIAL_FUNCTIONS) return NACK_UNKNOWN_FIELD; CustomFunctionData* c=ue3xCustomFnW((uint8_t)i); if(!c) return NACK_OUT_OF_RANGE;   // ue3x-arena   // ue3x-sec
   SfParamKind k=sfParamKind((uint8_t)c->func);
   switch(subOf(id,CFG_SF_BASE)){
-    case SF_SWITCH:if(t!=T_I16||len!=2)return NACK_BAD_TYPE; c->swtch=rdI16(d); storageDirty(EE_MODEL); return 0;
+    case SF_SWITCH:if(t!=T_I16||len!=2)return NACK_BAD_TYPE; c->swtch=ue3xSwFromWire(rdI16(d)); storageDirty(EE_MODEL); return 0;   // ue3x-arena
     case SF_FUNC:  return NACK_UNKNOWN_FIELD;   // s25: retired — left `active` stale on a function change (model file now)
     case SF_REPEAT:if(t!=T_I16||len!=2)return NACK_BAD_TYPE; c->repeat=(int8_t)rdI16(d); storageDirty(EE_MODEL); return 0;
     case SF_ENABLE:if(t!=T_BOOL||len!=1)return NACK_BAD_TYPE; c->active=d[0]?1:0; storageDirty(EE_MODEL);
@@ -605,16 +621,28 @@ static uint8_t sfSet(uint16_t id, uint8_t t, const uint8_t* d, uint8_t len){ uin
       if(k==SFP_FILE){ uint8_t r=setStrField(c->play.name,sizeof(c->play.name),t,d,len);
         if(r==0 && (CFN_FUNC(c)==FUNC_PLAY_SCRIPT||CFN_FUNC(c)==FUNC_RGB_LED)) LUA_LOAD_MODEL_SCRIPTS();   // s55: the new script runs
         return r; }
-      if(k==SFP_SOUND||k==SFP_RESET||k==SFP_MODULE){ if(t!=T_ENUM||len!=1)return NACK_BAD_TYPE; c->all.val=d[0]; storageDirty(EE_MODEL); return 0; }
+      if(k==SFP_SOUND||k==SFP_RESET||k==SFP_MODULE){ if(t!=T_ENUM||len!=1)return NACK_BAD_TYPE; CFN_PARAM(c)=d[0]; storageDirty(EE_MODEL); return 0; }   // ue3x-arena
       if(k==SFP_NONE) return NACK_UNKNOWN_FIELD;
-      if(t!=T_I16||len!=2)return NACK_BAD_TYPE; c->all.val=rdI16(d); storageDirty(EE_MODEL); return 0;
+      if(t!=T_I16||len!=2)return NACK_BAD_TYPE; ue3xSfValFromWire(c,rdI16(d)); storageDirty(EE_MODEL); return 0;   // ue3x-arena
     case SF_PARAM2:
       if(k!=SFP_CHVAL&&k!=SFP_TIMERVAL&&k!=SFP_GVAR) return NACK_UNKNOWN_FIELD;
       if(t!=T_I16||len!=2)return NACK_BAD_TYPE; c->all.param=(uint8_t)rdI16(d); storageDirty(EE_MODEL); return 0;
     default: return NACK_UNKNOWN_FIELD; } }
+// ue3x-sec (S-03): a write that leaves the function naming a channel, timer, GVar, module, reset target or sound that
+// does not exist is refused and the entry put back (the mixer task uses these numbers as list positions). [ue3x-sec]
+static uint8_t sfSet(uint16_t id, uint8_t t, const uint8_t* d, uint8_t len){   // ue3x-sec
+  uint16_t i=itemOf(id,CFG_SF_BASE);   // ue3x-sec
+  bool had = i < getCustomFnCount();   // ue3x-sec
+  CustomFunctionData was; if (had) was = *customFnAddress((uint8_t)i); else memset(&was, 0, sizeof(was));   // ue3x-sec
+  uint8_t r = sfSetField(id,t,d,len);   // ue3x-sec
+  if (r == 0 && i < getCustomFnCount() && !ue3xFnParamsValid(customFnAddress((uint8_t)i))) {   // ue3x-sec
+    *customFnAddress((uint8_t)i) = was;   // ue3x-sec
+    return NACK_OUT_OF_RANGE;   // ue3x-sec
+  }   // ue3x-sec
+  return r; }   // ue3x-sec
 
 // ---- Global variables (GVarData) ----
-static size_t gvGet(uint16_t id, uint8_t* out){ uint16_t i=itemOf(id,CFG_GVAR_BASE); if(i>=MAX_GVARS) return 0; GVarData* g=&g_model.gvars[i];
+static size_t gvGet(uint16_t id, uint8_t* out){ uint16_t i=itemOf(id,CFG_GVAR_BASE); if(i>=MAX_GVARS) return 0; GVarData* g=ue3xGvar((uint8_t)i);   // ue3x-arena
   switch(subOf(id,CFG_GVAR_BASE)){
     case GV_NAME: return vStr(id,g->name,LEN_GVAR_NAME,out);
     case GV_MIN:  return vI16(id,(int16_t)((int)g->min-1024),out);
@@ -623,7 +651,7 @@ static size_t gvGet(uint16_t id, uint8_t* out){ uint16_t i=itemOf(id,CFG_GVAR_BA
     case GV_PREC: return vEnum(id,(uint8_t)g->prec,out);
     case GV_UNIT: return vEnum(id,(uint8_t)(g->unit&1),out);
     default: return 0; } }
-static uint8_t gvSet(uint16_t id, uint8_t t, const uint8_t* d, uint8_t len){ uint16_t i=itemOf(id,CFG_GVAR_BASE); if(i>=MAX_GVARS) return NACK_UNKNOWN_FIELD; GVarData* g=&g_model.gvars[i];
+static uint8_t gvSet(uint16_t id, uint8_t t, const uint8_t* d, uint8_t len){ uint16_t i=itemOf(id,CFG_GVAR_BASE); if(i>=MAX_GVARS) return NACK_UNKNOWN_FIELD; GVarData* g=ue3xGvarW((uint8_t)i); if(!g) return NACK_OUT_OF_RANGE;   // ue3x-arena
   switch(subOf(id,CFG_GVAR_BASE)){
     case GV_NAME: return setStrField(g->name,LEN_GVAR_NAME,t,d,len);
     case GV_MIN:  if(t!=T_I16||len!=2)return NACK_BAD_TYPE;{int v=rdI16(d); if(v<-1024||v>1024)return NACK_OUT_OF_RANGE; g->min=v+1024;} storageDirty(EE_MODEL); return 0;
@@ -634,17 +662,17 @@ static uint8_t gvSet(uint16_t id, uint8_t t, const uint8_t* d, uint8_t len){ uin
     default: return NACK_UNKNOWN_FIELD; } }
 
 // ---- Flight modes (FlightModeData) ----
-static size_t fmGet(uint16_t id, uint8_t* out){ uint16_t i=itemOf(id,CFG_FM_BASE); if(i>=MAX_FLIGHT_MODES) return 0; FlightModeData* fmd=&g_model.flightModeData[i];
+static size_t fmGet(uint16_t id, uint8_t* out){ uint16_t i=itemOf(id,CFG_FM_BASE); if(i>=MAX_FLIGHT_MODES) return 0; FlightModeData* fmd=ue3xFm((uint8_t)i);   // ue3x-arena
   switch(subOf(id,CFG_FM_BASE)){
     case FM_NAME:   return vStr(id,fmd->name,LEN_FLIGHT_MODE_NAME,out);
-    case FM_SWITCH: return vI16(id,(int16_t)fmd->swtch,out);
+    case FM_SWITCH: return vI16(id,(int16_t)ue3xSwToWire(fmd->swtch),out);   // ue3x-arena
     case FM_FADEIN: return vU16(id,(uint16_t)fmd->fadeIn,out);
     case FM_FADEOUT:return vU16(id,(uint16_t)fmd->fadeOut,out);
-    default: { uint8_t gv=(uint8_t)(subOf(id,CFG_FM_BASE)-FM_GV0); if (subOf(id,CFG_FM_BASE)>=FM_GV0 && gv<MAX_GVARS) return vI16(id,fmd->gvars[gv],out); return 0; } } }
-static uint8_t fmSet(uint16_t id, uint8_t t, const uint8_t* d, uint8_t len){ uint16_t i=itemOf(id,CFG_FM_BASE); if(i>=MAX_FLIGHT_MODES) return NACK_UNKNOWN_FIELD; FlightModeData* fmd=&g_model.flightModeData[i];
+    default: { uint8_t gv=(uint8_t)(subOf(id,CFG_FM_BASE)-FM_GV0); if (subOf(id,CFG_FM_BASE)>=FM_GV0 && gv<MAX_GVARS) return vI16(id,ue3xFmGvar((uint8_t)i,gv),out); return 0; } } }   // ue3x-arena
+static uint8_t fmSet(uint16_t id, uint8_t t, const uint8_t* d, uint8_t len){ uint16_t i=itemOf(id,CFG_FM_BASE); if(i>=MAX_FLIGHT_MODES) return NACK_UNKNOWN_FIELD; FlightModeData* fmd=ue3xFmW((uint8_t)i); if(!fmd) return NACK_OUT_OF_RANGE;   // ue3x-arena
   switch(subOf(id,CFG_FM_BASE)){
     case FM_NAME:   return setStrField(fmd->name,LEN_FLIGHT_MODE_NAME,t,d,len);
-    case FM_SWITCH: if(t!=T_I16||len!=2)return NACK_BAD_TYPE; fmd->swtch=rdI16(d); storageDirty(EE_MODEL); return 0;
+    case FM_SWITCH: if(t!=T_I16||len!=2)return NACK_BAD_TYPE; fmd->swtch=ue3xSwFromWire(rdI16(d)); storageDirty(EE_MODEL); return 0;   // ue3x-arena
     case FM_FADEIN: if(t!=T_U16||len!=2)return NACK_BAD_TYPE; fmd->fadeIn=(uint8_t)(d[0]|(d[1]<<8)); storageDirty(EE_MODEL); return 0;
     case FM_FADEOUT:if(t!=T_U16||len!=2)return NACK_BAD_TYPE; fmd->fadeOut=(uint8_t)(d[0]|(d[1]<<8)); storageDirty(EE_MODEL); return 0;
     default: {
@@ -656,8 +684,8 @@ static uint8_t fmSet(uint16_t id, uint8_t t, const uint8_t* d, uint8_t len){ uin
       if (t!=T_I16||len!=2) return NACK_BAD_TYPE;
       int16_t v=rdI16(d);
       if (v > GVAR_MAX) { if (i==0 || v > GVAR_MAX + MAX_FLIGHT_MODES - 1) return NACK_OUT_OF_RANGE; }
-      else if (v < GVAR_MIN + g_model.gvars[gv].min || v > GVAR_MAX - g_model.gvars[gv].max) return NACK_OUT_OF_RANGE;
-      fmd->gvars[gv]=v; storageDirty(EE_MODEL); return 0; } } }
+      else if (v < GVAR_MIN + ue3xGvar(gv)->min || v > GVAR_MAX - ue3xGvar(gv)->max) return NACK_OUT_OF_RANGE;   // ue3x-arena
+      gvar_t* cell=ue3xFmGvarW((uint8_t)i,gv); if(!cell) return NACK_OUT_OF_RANGE; *cell=v; storageDirty(EE_MODEL); return 0; } } }   // ue3x-arena
 
 // ---- Telemetry sensors (TelemetrySensor) ----
 static size_t teGet(uint16_t id, uint8_t* out){ uint16_t i=itemOf(id,CFG_TELEM_BASE); if(i>=MAX_TELEMETRY_SENSORS) return 0; TelemetrySensor* s=&g_model.telemetrySensors[i];
@@ -669,7 +697,8 @@ static size_t teGet(uint16_t id, uint8_t* out){ uint16_t i=itemOf(id,CFG_TELEM_B
 static uint8_t teSet(uint16_t id, uint8_t t, const uint8_t* d, uint8_t len){ uint16_t i=itemOf(id,CFG_TELEM_BASE); if(i>=MAX_TELEMETRY_SENSORS) return NACK_UNKNOWN_FIELD; TelemetrySensor* s=&g_model.telemetrySensors[i];
   switch(subOf(id,CFG_TELEM_BASE)){
     case TE_LABEL:return setStrField(s->label,TELEM_LABEL_LEN,t,d,len);
-    case TE_UNIT: if(t!=T_U16||len!=2)return NACK_BAD_TYPE; s->unit=(uint8_t)(d[0]|(d[1]<<8)); storageDirty(EE_MODEL); return 0;
+    case TE_UNIT: if(t!=T_U16||len!=2)return NACK_BAD_TYPE; if((d[0]|(d[1]<<8))>UNIT_TEXT)return NACK_OUT_OF_RANGE;   // ue3x-sec (S-22): a unit a sensor can have
+      s->unit=(uint8_t)(d[0]|(d[1]<<8)); storageDirty(EE_MODEL); return 0;   // ue3x-sec
     case TE_PREC: if(t!=T_ENUM||len!=1)return NACK_BAD_TYPE; if(d[0]>2)return NACK_OUT_OF_RANGE; s->prec=d[0]; storageDirty(EE_MODEL); return 0;
     default: return NACK_UNKNOWN_FIELD; } }
 
@@ -691,8 +720,8 @@ static size_t outputRowSummary(uint16_t id, uint8_t* out) {
   LimitData* ld = &g_model.limitData[ch];
   char s[32]; char* p = s;
   if (ld->revert) p = appendStr(p, "\xE2\x86\x94 ");           // ↔ reversed
-  p = appendInt(p, ((int)ld->min - 1000) / 10); *p++ = ' ';
-  p = appendInt(p, ((int)ld->max + 1000) / 10);
+  p = appendInt(p, (ue3xLimitToLegacy(ld->min) - 1000) / 10); *p++ = ' ';   // ue3x-arena
+  p = appendInt(p, (ue3xLimitToLegacy(ld->max) + 1000) / 10);   // ue3x-arena
   return cfgValuePayload(id, T_STR, (const uint8_t*)s, (uint8_t)(p - s), out);
 }
 
@@ -747,17 +776,17 @@ static size_t lineBlobPayload(uint16_t id, int16_t src, int16_t weight, int8_t m
 
 static size_t subsystemSummary(uint16_t id, uint8_t* out) {
   if (id >= CFG_TELEM_BASE) { uint16_t i=itemOf(id,CFG_TELEM_BASE); if(i>=MAX_TELEMETRY_SENSORS)return 0; return itemSummaryName(id,(uint8_t)i,g_model.telemetrySensors[i].label,TELEM_LABEL_LEN,"Sensor ",out); }
-  if (id >= CFG_FM_BASE)   { uint16_t i=itemOf(id,CFG_FM_BASE);   if(i>=MAX_FLIGHT_MODES)return 0;     return itemSummaryName(id,(uint8_t)i,g_model.flightModeData[i].name,LEN_FLIGHT_MODE_NAME,"FM",out); }
-  if (id >= CFG_GVAR_BASE) { uint16_t i=itemOf(id,CFG_GVAR_BASE); if(i>=MAX_GVARS)return 0;            return itemSummaryName(id,(uint8_t)i,g_model.gvars[i].name,LEN_GVAR_NAME,"GV",out); }
+  if (id >= CFG_FM_BASE)   { uint16_t i=itemOf(id,CFG_FM_BASE);   if(i>=MAX_FLIGHT_MODES)return 0;     return itemSummaryName(id,(uint8_t)i,ue3xFm((uint8_t)i)->name,LEN_FLIGHT_MODE_NAME,"FM",out); }   // ue3x-arena
+  if (id >= CFG_GVAR_BASE) { uint16_t i=itemOf(id,CFG_GVAR_BASE); if(i>=MAX_GVARS)return 0;            return itemSummaryName(id,(uint8_t)i,ue3xGvar((uint8_t)i)->name,LEN_GVAR_NAME,"GV",out); }   // ue3x-arena
   if (id >= CFG_SF_BASE)   { uint16_t i=itemOf(id,CFG_SF_BASE);   if(i>=MAX_SPECIAL_FUNCTIONS)return 0; char s[8];char*p=s;p=appendStr(p,"SF");p=appendInt(p,i+1);return cfgValuePayload(id,T_STR,(const uint8_t*)s,(uint8_t)(p-s),out); }
   if (id >= CFG_LS_BASE)   { uint16_t i=itemOf(id,CFG_LS_BASE);   if(i>=MAX_LOGICAL_SWITCHES)return 0;  char s[8];char*p=s;p=appendStr(p,"L");p=appendInt(p,i+1);return cfgValuePayload(id,T_STR,(const uint8_t*)s,(uint8_t)(p-s),out); }
-  if (id >= CFG_CURVE_BASE){ uint16_t i=itemOf(id,CFG_CURVE_BASE);if(i>=MAX_CURVES)return 0;            return itemSummaryName(id,(uint8_t)i,g_model.curves[i].name,LEN_CURVE_NAME,"CV",out); }
-  if (id >= CFG_MIX_BASE)  { uint16_t i=itemOf(id,CFG_MIX_BASE);  if(i>=MAX_MIXERS)return 0;  MixData* m=&g_model.mixData[i];
-    return lineBlobPayload(id,(int16_t)m->srcRaw,(int16_t)sourceNumValToLuaInt(m->weight),(int8_t)m->mltpx,
-                           (int16_t)m->swtch,(int16_t)m->curve.value,isMixActive((uint8_t)i),m->name,LEN_EXPOMIX_NAME,out); }
-  if (id >= CFG_INPUT_BASE){ uint16_t i=itemOf(id,CFG_INPUT_BASE);if(i>=MAX_EXPOS)return 0;  ExpoData* e=&g_model.expoData[i];
-    return lineBlobPayload(id,(int16_t)e->srcRaw,(int16_t)sourceNumValToLuaInt(e->weight),(int8_t)-1,
-                           (int16_t)e->swtch,(int16_t)e->curve.value,isExpoActive((uint8_t)i),e->name,LEN_EXPOMIX_NAME,out); }
+  if (id >= CFG_CURVE_BASE){ uint16_t i=itemOf(id,CFG_CURVE_BASE);if(i>=MAX_CURVES)return 0;            return itemSummaryName(id,(uint8_t)i,ue3xCurve((uint8_t)i)->name,LEN_CURVE_NAME,"CV",out); }   // ue3x-arena
+  if (id >= CFG_MIX_BASE)  { uint16_t i=itemOf(id,CFG_MIX_BASE);  if(i>=MAX_MIXERS)return 0;  MixData* m=ue3xMix((uint8_t)i);   // ue3x-arena
+    return lineBlobPayload(id,(int16_t)ue3xSrcToWire(m->srcRaw),(int16_t)sourceNumValToLuaInt(ue3xVosToRaw(m->weight)),(int8_t)m->mltpx,   // ue3x-arena
+                           (int16_t)ue3xSwToWire(m->swtch),(int16_t)ue3xCurveValToRaw(m->curve),isMixActive((uint8_t)i),m->name,LEN_EXPOMIX_NAME,out); }   // ue3x-arena
+  if (id >= CFG_INPUT_BASE){ uint16_t i=itemOf(id,CFG_INPUT_BASE);if(i>=MAX_EXPOS)return 0;  ExpoData* e=ue3xExpo((uint8_t)i);   // ue3x-arena
+    return lineBlobPayload(id,(int16_t)ue3xSrcToWire(e->srcRaw),(int16_t)sourceNumValToLuaInt(ue3xVosToRaw(e->weight)),(int8_t)-1,   // ue3x-arena
+                           (int16_t)ue3xSwToWire(e->swtch),(int16_t)ue3xCurveValToRaw(e->curve),isExpoActive((uint8_t)i),e->name,LEN_EXPOMIX_NAME,out); }   // ue3x-arena
   return 0;
 }
 
@@ -897,9 +926,16 @@ static uint8_t modSet(uint16_t id, uint8_t t, const uint8_t* d, uint8_t len) {
         if (d[0] == 0 && shown) { s_routeReq = UE_ROUTE_USB; s_routeReqAt = 0; return 0; }
       }
 #endif
-      if (d[0] >= ueModTypeReal()) return NACK_OUT_OF_RANGE; md->type = (uint8_t)enum_ModuleType[d[0]].id; storageDirty(EE_MODEL); return 0; }
-    case MOD_CHANNELS:{ if (t != T_U16 || len != 2) return NACK_BAD_TYPE; uint16_t v = d[0]|(d[1]<<8); if (v < 8 || v > 16) return NACK_OUT_OF_RANGE; md->channelsCount = (int8_t)((int)v - 8); storageDirty(EE_MODEL); return 0; }
-    case MOD_CHSTART: { if (t != T_U16 || len != 2) return NACK_BAD_TYPE; uint16_t v = d[0]|(d[1]<<8); if (v > 24) return NACK_OUT_OF_RANGE; md->channelsStart = (uint8_t)v; storageDirty(EE_MODEL); return 0; }
+      if (d[0] >= ueModTypeReal()) return NACK_OUT_OF_RANGE;   // ue3x-sec
+      { int ty = enum_ModuleType[d[0]].id;   // ue3x-sec (S-22): only a type this radio offers in that bay, as its own menu does
+        if (ty != MODULE_TYPE_NONE && !(m == INTERNAL_MODULE ? isInternalModuleAvailable(ty) : isExternalModuleAvailable(ty))) return NACK_OUT_OF_RANGE; }   // ue3x-sec
+      md->type = (uint8_t)enum_ModuleType[d[0]].id; storageDirty(EE_MODEL); return 0; }   // ue3x-sec
+    case MOD_CHANNELS:{ if (t != T_U16 || len != 2) return NACK_BAD_TYPE; uint16_t v = d[0]|(d[1]<<8); if (v < 8 || v > 16) return NACK_OUT_OF_RANGE;   // ue3x-sec
+      if (!ue3xsec::channelRangeOk(md->channelsStart, v, MAX_OUTPUT_CHANNELS)) return NACK_OUT_OF_RANGE;   // ue3x-sec (S-22): start + count stay inside the channels
+      md->channelsCount = (int8_t)((int)v - 8); storageDirty(EE_MODEL); return 0; }   // ue3x-sec
+    case MOD_CHSTART: { if (t != T_U16 || len != 2) return NACK_BAD_TYPE; uint16_t v = d[0]|(d[1]<<8); if (v > 24) return NACK_OUT_OF_RANGE;   // ue3x-sec
+      if (!ue3xsec::channelRangeOk(v, (unsigned)(md->channelsCount + 8), MAX_OUTPUT_CHANNELS)) return NACK_OUT_OF_RANGE;   // ue3x-sec (S-22)
+      md->channelsStart = (uint8_t)v; storageDirty(EE_MODEL); return 0; }   // ue3x-sec
     case MOD_FAILSAFE:{ if (t != T_ENUM || len != 1) return NACK_BAD_TYPE; if (d[0] > 4) return NACK_OUT_OF_RANGE; md->failsafeMode = d[0]; storageDirty(EE_MODEL); return 0; }
     default: return NACK_UNKNOWN_FIELD; } }
 
@@ -1063,7 +1099,9 @@ static uint8_t cfgSet(uint16_t id, uint8_t type, const uint8_t* data, uint8_t le
     case CFG_GEN_TIMEZONE:   { if (type != T_I16 || len != 2) return NACK_BAD_TYPE; int16_t v=(int16_t)(data[0]|(data[1]<<8)); if (v < -16 || v > 15) return NACK_OUT_OF_RANGE; g_eeGeneral.timezone = (int8_t)v; storageDirty(EE_GENERAL); return 0; }
     case CFG_GEN_ADJUST_RTC: { if (type != T_BOOL || len != 1) return NACK_BAD_TYPE; g_eeGeneral.adjustRTC = data[0] ? 1 : 0; storageDirty(EE_GENERAL); return 0; }
     case CFG_GEN_UNITS:      { if (type != T_ENUM || len != 1) return NACK_BAD_TYPE; if (data[0] > 1) return NACK_OUT_OF_RANGE; g_eeGeneral.imperial = data[0]; storageDirty(EE_GENERAL); return 0; }
-    case CFG_GEN_TRN_MODE:   { if (type != T_ENUM || len != 1) return NACK_BAD_TYPE; if (data[0] > 9) return NACK_OUT_OF_RANGE; g_model.trainerData.mode = data[0]; storageDirty(EE_MODEL); return 0; }
+    case CFG_GEN_TRN_MODE:   { if (type != T_ENUM || len != 1) return NACK_BAD_TYPE; if (data[0] > 9) return NACK_OUT_OF_RANGE;   // ue3x-sec
+      if (!isTrainerModeAvailable(data[0]) && data[0] != g_model.trainerData.mode) return NACK_OUT_OF_RANGE;   // ue3x-sec (S-22): as CFG_MTRN_MODE
+      g_model.trainerData.mode = data[0]; storageDirty(EE_MODEL); return 0; }   // ue3x-sec
     // s31 (ADR-0034) model trainer. The mode is applied by EdgeTX's own checkTrainerSettings() in the main loop.
     case CFG_MTRN_MODE: {
       if (type != T_ENUM || len != 1) return NACK_BAD_TYPE;
@@ -1335,7 +1373,7 @@ static bool itemDetailRow(uint16_t base, uint16_t page, uint16_t detailBase, uin
     }
     // Point Y-value rows (docs/13): one per point, up to the curve's point count.
     uint8_t pt = (uint8_t)(idx - 4);
-    if (pt < getCurvePoints(i)) {
+    if (pt < ue3xCurvePoints((uint8_t)i)) {   // ue3x-arena
       static char lbl[8];  // single-threaded describe: one row built at a time
       char* p = lbl; p = appendStr(p, "Pt "); p = appendInt(p, pt+1); *p = 0;
       mkField(r, (uint16_t)(b|(CV_PT0+pt)), T_I16, -100, 100, 1, lbl, "", nullptr, 0, IC_NONE);
@@ -1381,7 +1419,7 @@ static bool itemDetailRow(uint16_t base, uint16_t page, uint16_t detailBase, uin
     static const char* const OPTS_SF_RESET[]  = { "Timer1","Timer2","Timer3","Flight","Telemetry","Trims" };
     static const char* const OPTS_SF_MODULE[] = { "Internal","External" };
 
-    uint8_t func = (uint8_t)g_model.customFn[i].func;
+    uint8_t func = (uint8_t)customFnAddress((uint8_t)i)->func;   // ue3x-arena
     SfParamKind k = sfParamKind(func);
     // Build the row order for this function: Switch, Function, [param rows], [Repeat], Enabled.
     uint8_t subs[8]; uint8_t n=0;
@@ -1450,7 +1488,7 @@ static bool itemDetailRow(uint16_t base, uint16_t page, uint16_t detailBase, uin
 static bool mixRowAt(uint16_t idx, RowDef& r, char* buf) {
   uint8_t used = getMixCount(); uint16_t row = 0; int prevCh = -1;
   for (uint8_t i = 0; i < used; ++i) {
-    uint8_t ch = g_model.mixData[i].destCh;
+    uint8_t ch = ue3xMix(i)->destCh;   // ue3x-arena
     if ((int)ch != prevCh) {
       if (row == idx) { chLabel((uint8_t)(ch+1), buf); mkHeader(r, ch, buf, IC_MIXER); return true; }
       row++; prevCh = ch;
@@ -1464,9 +1502,10 @@ static bool mixRowAt(uint16_t idx, RowDef& r, char* buf) {
 static bool inputRowAt(uint16_t idx, RowDef& r, char* buf) {
   uint8_t used = listUsedExpos(); uint16_t row = 0; int prevIn = -1;
   for (uint8_t i = 0; i < used; ++i) {
-    uint8_t in = g_model.expoData[i].chn;
+    uint8_t in = ue3xExpo(i)->chn;   // ue3x-arena
     if ((int)in != prevIn) {
-      if (row == idx) { size_t n=strTrim(g_model.inputNames[in],LEN_INPUT_NAME,buf);
+      if (row == idx) { size_t n=strTrim(ue3xInputName(in),LEN_INPUT_NAME,buf);   // ue3x-arena
+        buf[n]=0;   // ue3x-sec (S-29): strTrim() ends nothing; a full-length name ran on into the stack
         if(!n){char*p=buf;p=appendStr(p,"In");p=appendInt(p,in+1);*p=0;} mkHeader(r,in,buf,IC_INPUTS); return true; }
       row++; prevIn = in;
     }
@@ -1764,6 +1803,7 @@ static const uint32_t UE_LOCAL_CAPS = CAP_STRUCTURED | CAP_AUDIO | CAP_TELEM_TYP
                                      | CAP_PUSH_WINDOW     // s53
                                      | CAP_FAST_STICKS     // s65
                                      | CAP_TRIMS           // s68
+                                     | CAP_ALERTS          // ue3x-alerts
 #if defined(UE_AUXLINK)
                                      | CAP_AUX_WINDOW      // s52: the AUX link's 2 KB RX buffer takes a 1.5 KB push window
 #endif
@@ -1784,7 +1824,14 @@ static uint8_t ueCalInputCount() {
   if (n > MAX_CALIB_ANALOG_INPUTS) n = MAX_CALIB_ANALOG_INPUTS;
   return (uint8_t)(n < 0 ? 0 : n);
 }
-static void ueCalHandle(uint8_t op) {
+// ue3x-sec (S-06): returns 0 or a NackReason. A session starts with START and only then are the other steps taken:
+// without it CANCEL copied a snapshot that was never taken (all zeros) over the calibration, and MIDPOINT / STORE [ue3x-sec]
+// worked on a radio nobody was calibrating. START is refused while the model may be live (S-02: a receiver linked, or [ue3x-sec]
+// bind / range). The later steps are not tested again: calibrating moves the sticks. [ue3x-sec]
+static uint8_t ueCalHandle(uint8_t op) {   // ue3x-sec
+  if (op > 3) return NACK_OUT_OF_RANGE;                                  // ue3x-sec
+  if (op == 0 && ueModelMayBeLive()) return NACK_UNSAFE;   // ue3x-sec
+  if (op != 0 && !s_calActive) return NACK_PUSH_STATE;                   // ue3x-sec: no session (wrong sequence)
   switch (op) {
     case 0: memcpy(s_calSnapshot, g_eeGeneral.calib, sizeof(s_calSnapshot)); s_calActive = true; s_calMoving = false; break; // START
     case 1: adcCalibSetMidPoint(); s_calMoving = true; break;                                                                  // MIDPOINT
@@ -1792,6 +1839,14 @@ static void ueCalHandle(uint8_t op) {
     case 3: s_calMoving = false; s_calActive = false; memcpy(g_eeGeneral.calib, s_calSnapshot, sizeof(s_calSnapshot)); break;  // CANCEL
     default: break;
   }
+  return 0;   // ue3x-sec
+}   // ue3x-sec
+// ue3x-sec (S-06): the link went away in the middle of a calibration: back to the calibration it started from,
+// instead of a half-moved one left in memory for the next settings save to write. [ue3x-sec]
+static void ueCalAbort() {   // ue3x-sec
+  if (!s_calActive) return;   // ue3x-sec
+  s_calMoving = false; s_calActive = false;   // ue3x-sec
+  memcpy(g_eeGeneral.calib, s_calSnapshot, sizeof(s_calSnapshot));   // ue3x-sec
 }
 // s58 (owner 2026-11-07, docs/analysis/CALIBRATION-PARITY-2026-11-07.md): a settings reset leaves a 6-pos switch
 // uncalibrated (adcCalibDefaults writes mid = 1023 into its slot, so its step count byte is 0xFF) and the radio never
@@ -1851,6 +1906,7 @@ static bool     s_bulkActive = false;
 static FIL      s_bulkFile;
 static uint16_t s_bulkXferId = 0;
 static uint32_t s_bulkOffset = 0, s_bulkTotal = 0;
+static uint32_t s_bulkEnd = 0;          // s77 (ADR-0069): the transfer stops here (= s_bulkTotal unless a range was asked)
 static uint16_t s_bulkCrc = 0xFFFF;   // CRC16-CCITT over the whole transfer (the one checksum)
 static uint8_t  s_bulkKind = 0;
 static const uint16_t BULK_CHUNK = 256;              // per SD read
@@ -1895,7 +1951,7 @@ static void ueStartModelPull(uint8_t which) {
   }
   UE_CRUMB(41);   // f_open OK — SD read succeeded from timer-task context
   s_bulkTotal  = (uint32_t)f_size(&s_bulkFile);
-  s_bulkOffset = 0; s_bulkCrc = 0xFFFF; s_bulkKind = kind; s_bulkXferId++;
+  s_bulkOffset = 0; s_bulkEnd = s_bulkTotal; s_bulkCrc = 0xFFFF; s_bulkKind = kind; s_bulkXferId++;
   s_bulkActive = true;
   // BULK_BEGIN {u16 xfer_id, u8 kind, u32 total_len, u8 nameLen, name}
   uint8_t p[2 + 1 + 4 + 1 + LEN_MODEL_FILENAME + 1]; size_t o = 0;
@@ -1909,20 +1965,36 @@ static void ueStartModelPull(uint8_t which) {
 
 // FL-1 (s12): stream an ARBITRARY SD file (e.g. a /LOGS/*.csv) to the app over the same paced BULK
 // machinery as the model pull — reused verbatim (the tick reads whatever s_bulkFile is open). Read-only.
-static void ueStartFilePull(const char* path, const char* name, uint8_t kind) {
+// s77 (ADR-0069): [ranged] = the app asked for [start, start + count) only (count 0 = to the end): a log copy over a
+// lossy link (Baylink) pulls again just the pieces that didn't arrive. BULK_BEGIN then carries {u32 start, u32 count}
+// after the name and BULK_END's CRC covers that range. Without a range every byte on the wire is as before s77.
+static void ueStartFilePull(const char* path, const char* name, uint8_t kind, bool ranged = false,
+                            uint32_t start = 0, uint32_t count = 0) {
   if (s_bulkActive) { f_close(&s_bulkFile); s_bulkActive = false; }
   if (f_open(&s_bulkFile, path, FA_OPEN_EXISTING | FA_READ) != FR_OK) {
     uint8_t ab[3] = { (uint8_t)(s_bulkXferId & 0xFF), (uint8_t)(s_bulkXferId >> 8), 1 /*open failed*/ };
     emitMsg(MSG_BULK_ABORT, ab, sizeof(ab)); return;
   }
   s_bulkTotal = (uint32_t)f_size(&s_bulkFile);
-  s_bulkOffset = 0; s_bulkCrc = 0xFFFF; s_bulkKind = kind; s_bulkXferId++; s_bulkActive = true;
-  uint8_t p[2 + 1 + 4 + 1 + 64]; size_t o = 0;
+  if (start > s_bulkTotal) start = s_bulkTotal;
+  if (count == 0 || count > s_bulkTotal - start) count = s_bulkTotal - start;
+  if (ranged && start && f_lseek(&s_bulkFile, start) != FR_OK) {
+    f_close(&s_bulkFile);
+    uint8_t ab[3] = { (uint8_t)(s_bulkXferId & 0xFF), (uint8_t)(s_bulkXferId >> 8), 2 /*read error*/ };
+    emitMsg(MSG_BULK_ABORT, ab, sizeof(ab)); return;
+  }
+  s_bulkOffset = ranged ? start : 0; s_bulkEnd = ranged ? start + count : s_bulkTotal;
+  s_bulkCrc = 0xFFFF; s_bulkKind = kind; s_bulkXferId++; s_bulkActive = true;
+  uint8_t p[2 + 1 + 4 + 1 + 64 + 8]; size_t o = 0;
   p[o++] = s_bulkXferId & 0xFF; p[o++] = (s_bulkXferId >> 8) & 0xFF;
   p[o++] = s_bulkKind;
   p[o++] = s_bulkTotal & 0xFF; p[o++] = (s_bulkTotal>>8)&0xFF; p[o++] = (s_bulkTotal>>16)&0xFF; p[o++] = (s_bulkTotal>>24)&0xFF;
   uint8_t nl = 0; while (nl < 48 && name[nl]) nl++;
   p[o++] = nl; for (uint8_t k = 0; k < nl; ++k) p[o++] = (uint8_t)name[k];
+  if (ranged) {
+    for (uint8_t k = 0; k < 4; ++k) p[o++] = (uint8_t)(start >> (8 * k));
+    for (uint8_t k = 0; k < 4; ++k) p[o++] = (uint8_t)(count >> (8 * k));
+  }
   emitMsg(MSG_BULK_BEGIN, p, (uint16_t)o);
 }
 
@@ -1960,6 +2032,7 @@ static FIL      s_pushFile;
 static uint16_t s_pushXferId = 0;
 static uint32_t s_pushOffset = 0, s_pushTotal = 0;
 static uint16_t s_pushCrc = 0xFFFF, s_pushExpCrc = 0;
+static uint32_t s_pushLastMs = 0;   // ue3x-sec (S-20): time of BEGIN or the last DATA; an idle push is dropped (uePushIdleTick)
 static char     s_pushFn[LEN_MODEL_FILENAME + 1];
 static bool     s_pushIsNew = false;   // ADR-0027: restore (write a NEW model) vs active-model save
 // s54 (ADR-0059): a push of any SD file (kind BULK_SD_FILE): its full path, and a temp file in the same folder.
@@ -1984,6 +2057,11 @@ static bool ueSdWritable(const char* p) {
   }
   return false;
 }
+// ue3x-sec (S-08): a path the app may read or list: from the card's root, never climbing ("..") and with no drive or
+// backslash spelling. (What may be WRITTEN is the shorter list above.) [ue3x-sec]
+static bool ueSdReadable(const char* p) {   // ue3x-sec
+  return p && p[0] == '/' && !strstr(p, "..") && !strchr(p, '\\') && !strchr(p, ':');   // ue3x-sec
+}   // ue3x-sec
 // s54: true if [p] exists and is a folder (a file write must never land on a folder's name: f_rename moves folders too)
 static bool ueIsDir(const char* p) { FILINFO fi; return f_stat(p, &fi) == FR_OK && (fi.fattrib & AM_DIR); }
 // "<folder of s_pushPath>/.uepush.tmp"
@@ -2080,11 +2158,17 @@ static void ueModelPushBegin(const Message& m) {
   uint16_t expcrc = (uint16_t)(m.payload[7] | (m.payload[8] << 8));
   if (!s_link.companionInputAllowed()) { ueModelPushAck(xfer, NACK_NOT_ATTACHED); return; }
   if (kind != BULK_MODEL_YAML && kind != BULK_MODEL_NEW && kind != BULK_SD_FILE) { ueModelPushAck(xfer, NACK_PUSH_STATE); return; }
+  // ue3x-sec (S-20): the announced length has a limit (DATA past it is refused below), so a push cannot fill the card
+  if (!ue3xsec::pushSizeOk(total, kind != BULK_SD_FILE)) { ueModelPushAck(xfer, NACK_OUT_OF_RANGE); return; }   // ue3x-sec
+  // ue3x-sec (S-02): a whole-model save of the active model is taken while live too (owner 2026-11-21, as the live [ue3x-sec]
+  // product and the radio's own menus: the reload keeps the flight state, s68). [ue3x-sec]
   if (s_pushActive) ueModelPushDiscard();                                                     // supersede
+  s_pushLastMs = time_get_ms();   // ue3x-sec (S-20)
   if (kind == BULK_SD_FILE) {
     // s54 (ADR-0059): any file in a writable folder; streamed into "<folder>/.uepush.tmp", swapped in at END.
     char path[80]; if (ueReadPath(m, 9, path, sizeof(path)) < 0) { ueModelPushAck(xfer, NACK_PUSH_STATE); return; }
     if (!ueSdWritable(path) || ueIsDir(path)) { ueModelPushAck(xfer, NACK_SD_PATH); return; }
+    if (ue3xsec::isScriptPath(path) && ueModelMayBeLive()) { ueModelPushAck(xfer, NACK_UNSAFE); return; }   // ue3x-sec (S-14)
     strcpy(s_pushPath, path); s_pushIsFile = true; s_pushIsNew = false;
     char tmp[96]; ueFileTmpPath(tmp, sizeof(tmp));
     FRESULT r = f_open(&s_pushFile, tmp, FA_CREATE_ALWAYS | FA_WRITE);
@@ -2112,6 +2196,8 @@ static void ueModelPushBegin(const Message& m) {
     s_pushFn[i] = 0;
     s_pushIsNew = false;
   } else {
+    // ue3x-sec (S-16): the name becomes a path under /MODELS and a line of labels.yml: letters, digits, _ and -, then .yml
+    if (!ue3xsec::restoreNameOk(reqName, nl, LEN_MODEL_FILENAME)) { ueModelPushAck(xfer, NACK_SD_PATH); return; }   // ue3x-sec
     // ADR-0027 restore: write a NEW model to the requested slot if free, else the next free slot.
     ueChooseRestoreTarget(reqName, s_pushFn);
     if (!s_pushFn[0]) { ueModelPushAck(xfer, NACK_PUSH_IO); return; }   // no free slot
@@ -2134,6 +2220,9 @@ static void ueModelPushData(const Message& m) {
   // ADR-0032/0058: the phone resent chunks we already wrote (an ACK was lost) — confirm again, don't write twice.
   if (len > 0 && off + len <= s_pushOffset) { s_pushAckDue = true; return; }
   if (off != s_pushOffset || (uint32_t)(8 + len) > m.len) { ueModelPushDiscard(); ueModelPushAck(xfer, NACK_PUSH_STATE); return; }
+  // ue3x-sec (S-20): never more than BEGIN announced (and BEGIN's length has a limit)
+  if (len > s_pushTotal - s_pushOffset) { ueModelPushDiscard(); ueModelPushAck(xfer, NACK_PUSH_STATE); return; }   // ue3x-sec
+  s_pushLastMs = time_get_ms();   // ue3x-sec (S-20)
   const uint8_t* d = m.payload + 8;
   UINT bw = 0;
   if (f_write(&s_pushFile, d, len, &bw) != FR_OK || bw != len) { ueModelPushDiscard(); ueModelPushAck(xfer, NACK_PUSH_IO); return; }
@@ -2144,6 +2233,15 @@ static void ueModelPushData(const Message& m) {
 
 // s53 (ADR-0058): called once per tick after the RX drain. A windowed phone lands ~13 chunks per tick; one ACK for all of
 // them keeps the radio's USB TX (512 B on STM32F2 / QX7, shared with telemetry) from filling with ACKs.
+// ue3x-sec (S-20): a push with no DATA for 5 s is given up, on every transport. An open push holds things back (the
+// USB take-over from AUX, trim ops, the AUX1 mode): a peer that opened one and went silent held them for good. [ue3x-sec]
+static void uePushIdleTick() {   // ue3x-sec
+  if (!s_pushActive || !ue3xsec::pushTimedOut(time_get_ms(), s_pushLastMs)) return;   // ue3x-sec
+  uint16_t xfer = s_pushXferId;   // ue3x-sec
+  ueModelPushDiscard();   // ue3x-sec
+  s_pushIsFile = false;   // ue3x-sec
+  ueModelPushAck(xfer, NACK_PUSH_STATE);   // ue3x-sec
+}   // ue3x-sec
 static void ueModelPushFlushAck() {
   if (!s_pushAckDue) return;
   s_pushAckDue = false;
@@ -2162,10 +2260,10 @@ static_assert(uetrims::OP_RESET == TRIM_RESET && uetrims::OP_TRIMS_TO_SUBTRIMS =
 static_assert(uetrims::R_BAD_LENGTH == NACK_BAD_LENGTH && uetrims::R_OUT_OF_RANGE == NACK_OUT_OF_RANGE &&
               uetrims::R_NOT_ATTACHED == NACK_NOT_ATTACHED && uetrims::R_PUSH_STATE == NACK_PUSH_STATE, "s68 NACKs");
 static void ueC2Keep() {      // inside the reload hold
-  s_c2Live.take(g_model.flightModeData);
+  s_c2Live.take(Ue3xFmViews().p());   // ue3x-arena
 }
 static void ueC2Restore() {   // inside the reload hold
-  bool changed = s_c2Live.putBack(g_model.flightModeData);
+  bool changed = s_c2Live.putBack(Ue3xFmViews().p());   // ue3x-arena
   if (changed) storageDirty(EE_MODEL);   // the file on the SD card has the app's values: EdgeTX writes the live ones back
 }
 
@@ -2200,10 +2298,10 @@ struct UeFlightKeep {
 };
 static void ueFlightDefsTake(UeFlightDefs& d) {
   for (uint8_t i = 0; i < TIMERS; ++i) d.tmrStart[i] = g_model.timers[i].start;
-  for (uint8_t i = 0; i < MAX_LOGICAL_SWITCHES; ++i) d.lsFunc[i] = g_model.logicalSw[i].func;
+  for (uint8_t i = 0; i < MAX_LOGICAL_SWITCHES; ++i) d.lsFunc[i] = lswAddress(i)->func;   // ue3x-arena
   uint16_t c = 0xFFFF;
   for (uint8_t i = 0; i < MAX_SPECIAL_FUNCTIONS; ++i) {
-    const CustomFunctionData& cf = g_model.customFn[i];
+    const CustomFunctionData cf = *customFnAddress(i);   // ue3x-arena (a copy: the stand-in past the end is shared)
     d.sfFunc[i] = CFN_SWITCH(&cf) ? CFN_FUNC(&cf) : 0xFF;   // no switch = an empty line (EdgeTX's "removed")
     if (CFN_FUNC(&cf) == FUNC_PLAY_SCRIPT || CFN_FUNC(&cf) == FUNC_RGB_LED) { c = uetrims::crcAdd(c, &i, 1); c = uetrims::crcAdd(c, &cf, sizeof(cf)); }
   }
@@ -2303,7 +2401,7 @@ static void ueHoldLogWrite() {   // menus task, after the ACK went out
 static uint8_t ueTrimOp(uint8_t op, uint8_t arg) {
   switch (op) {
     case TRIM_RESET:          // colorlcd model_setup.cpp trimsSetupLines "Reset" (B&W: long ENTER on E.Trims > Reset)
-      for (auto& fm : g_model.flightModeData) memclear(&fm.trim, sizeof(fm.trim));
+      for (uint8_t fmi = 0; fmi < getFlightModeCount(); fmi++) { auto& fm = *flightModeAddress(fmi); memclear(&fm.trim, sizeof(fm.trim)); }   // ue3x-arena
       storageDirty(EE_MODEL);
       AUDIO_WARNING1();
       return 0;
@@ -2333,6 +2431,7 @@ static void ueModelPushEnd(const Message& m) {
     if (s_pushOffset != s_pushTotal || s_pushCrc != s_pushExpCrc) { f_unlink(tmp); ueModelPushAck(xfer, NACK_PUSH_CRC); return; }
     // logging started meanwhile, or a folder of that name appeared: never replace a folder
     if (!ueSdWritable(s_pushPath) || ueIsDir(s_pushPath)) { f_unlink(tmp); ueModelPushAck(xfer, NACK_SD_PATH); return; }
+    if (ue3xsec::isScriptPath(s_pushPath) && ueModelMayBeLive()) { f_unlink(tmp); ueModelPushAck(xfer, NACK_UNSAFE); return; }   // ue3x-sec (S-14)
     strcpy(bak, s_pushPath); strcat(bak, ".uebak");
     f_unlink(bak);
     bool had = f_rename(s_pushPath, bak) == FR_OK;
@@ -2375,10 +2474,16 @@ static void ueModelPushEnd(const Message& m) {
   uint8_t i = 0; for (; i < LEN_MODEL_FILENAME && s_pushFn[i]; ++i) bakfn[i] = s_pushFn[i];
   bakfn[i] = 0; strcat(bakfn, ".bak");
   getModelPath(bakPath, bakfn);
-  f_unlink(bakPath);                 // drop previous backup (ignore if none)
-  f_rename(livePath, bakPath);       // keep the current model as .bak (ignore if live missing)
+  // ue3x-sec (S-09): the model in use steps aside as "<fn>.prv" and becomes the backup only once the new file has
+  // loaded. The last good "<fn>.bak" is not touched before that: a file that does not load used to take its place [ue3x-sec]
+  // as soon as a second one was pushed. [ue3x-sec]
+  char prvPath[80], prvfn[LEN_MODEL_FILENAME + 8];   // ue3x-sec
+  strcpy(prvfn, s_pushFn); strcat(prvfn, ".prv");   // ue3x-sec
+  getModelPath(prvPath, prvfn);   // ue3x-sec
+  f_unlink(prvPath);   // ue3x-sec
+  bool hadLive = f_rename(livePath, prvPath) == FR_OK;   // ue3x-sec
   if (f_rename(tmpPath, livePath) != FR_OK) {
-    f_rename(bakPath, livePath);     // swap failed -> restore original
+    if (hadLive) f_rename(prvPath, livePath);     // swap failed -> restore original   // ue3x-sec
     f_unlink(tmpPath);
     ueModelPushAck(xfer, NACK_PUSH_IO); return;
   }
@@ -2392,14 +2497,31 @@ static void ueModelPushEnd(const Message& m) {
   ueReloadHoldBegin(s_pushTotal);
   ueC2Keep();
   ueFlightKeepTake(fk);
-  readModel(s_pushFn, (uint8_t*)&g_model, sizeof(g_model), MODELS_PATH);
+  // ue3x-sec (S-09): the loader's answer decides. A file it cannot read, one that needs more model memory than the
+  // radio has ("model too large"), one it stopped reading before the end, or one with nothing in it that it knows, [ue3x-sec]
+  // is not flown in part: the previous file comes back, on the card and in memory. [ue3x-sec]
+  bool pushBad = readModel(s_pushFn, (uint8_t*)&g_model, sizeof(g_model), MODELS_PATH) != nullptr   // ue3x-sec
+                 || g_modelReadInfo.stoppedEarly || g_modelReadInfo.nothingRead;                      // ue3x-sec
+  if (pushBad) {   // ue3x-sec
+    f_unlink(livePath);   // ue3x-sec
+    if (hadLive) f_rename(prvPath, livePath);   // ue3x-sec
+    if (!hadLive || readModel(s_pushFn, (uint8_t*)&g_model, sizeof(g_model), MODELS_PATH) != nullptr) {   // ue3x-sec
+      // no previous file to go back to either: a clean default model rather than the remains of two loads [ue3x-sec]
+      memset(&g_model, 0, sizeof(g_model)); inputNameIndexReset(); modelArenaInit(); applyDefaultTemplate();   // ue3x-sec
+    }   // ue3x-sec
+  }   // ue3x-sec
   ueC2Restore();
   ueFlightKeepPut(fk);
   postModelLoad(false);              // releases the hold before its slow, non-model part (ueReloadHoldEnd)
   ueReloadHoldEnd();                 // backstop: never leave the mixer held
   free(fk);
   ueKeepFlightState = false; ueReloadModelScripts = true;   // every other load (select, new, boot) resets as EdgeTX does
-  ueModelPushAck(xfer, 0);           // committed
+  if (pushBad) {                     // ue3x-sec (S-09): refused; the model before the push is the model again
+    ueModelPushAck(xfer, NACK_PUSH_CRC);   // ue3x-sec
+  } else {   // ue3x-sec
+    if (hadLive) { f_unlink(bakPath); f_rename(prvPath, bakPath); }   // ue3x-sec: now the previous model is the backup
+    ueModelPushAck(xfer, 0);           // committed   // ue3x-sec
+  }   // ue3x-sec
   ueHoldLogWrite();
 }
 
@@ -2441,11 +2563,12 @@ static uint8_t ueModelDelete(const char* name) {
   storageDirty(EE_LABELS); storageCheck(true);                  // flush labels.yml NOW via EdgeTX's own path (not direct save)
   return 0;
 }
-// SELECT (switch active model, colorlcd). Native safety-gate (ADR-0025): refuse while throttle is not idle.
-// Replicates the model-select screen's load sequence (model_select.cpp) but with alarms=false so loadModel
-// cannot spin a blocking warning dialog from the companion tick (re-entrancy guard; throttle already checked).
+// SELECT (switch active model, colorlcd). Replicates the model-select screen's load sequence (model_select.cpp),
+// start-up checks included (ue3x-alerts, owner decision Q2 2026-11-23): on 3.x the checks are the core's state
+// machine, which never blocks, so loadModel(..., true) is safe from the companion tick. The RF stays off until the
+// new model's checks pass; the app sees them in MSG_ALERTS. Refused only while the model may be live.   // ue3x-alerts
 static uint8_t ueModelSelect(const char* name) {
-  if (isThrottleWarningAlertNeeded()) return NACK_UNSAFE;       // throttle not idle — do not switch
+  if (ueModelMayBeLive()) return NACK_UNSAFE;   // ue3x-sec (S-15)   // ue3x-alerts: the throttle test is the checks' own now
   ModelCell* model = ueFindModelCell(name);
   if (!model) return NACK_NOT_FOUND;
   if (model == modelslist.getCurrentModel()) return 0;          // already active — no-op
@@ -2455,7 +2578,7 @@ static uint8_t ueModelSelect(const char* name) {
   MainWindow::instance()->enableWidgetRefresh(false);           // pause refresh across the g_model reset
   LayoutFactory::deleteCustomScreens();                         // torn-data guard: drop old model's screens first
   LayoutFactory::deleteTopBarWidgets();
-  loadModel(g_eeGeneral.currModelFilename, false);              // alarms=false: no blocking dialog from the tick
+  loadModel(g_eeGeneral.currModelFilename, true);               // ue3x-alerts: the start-up checks, RF held until they pass
   modelslist.setCurrentModel(model);
   LayoutFactory::loadCustomScreens();                           // rebuild for the newly-loaded model
   MainWindow::instance()->enableWidgetRefresh(true);
@@ -2465,9 +2588,7 @@ static uint8_t ueModelSelect(const char* name) {
 }
 #else
 static int ueModelIdxFromName(const char* fn) {
-  const char* p = fn; while (*p && (*p < '0' || *p > '9')) p++;   // "modelNN.yml" -> NN
-  if (!*p) return -1;
-  int v = 0; while (*p >= '0' && *p <= '9') { v = v * 10 + (*p - '0'); p++; }
+  int v = ue3xsec::modelNumberFromName(fn);   // ue3x-sec (S-29): "modelNN.yml" -> NN, at most 3 digits (a long run of digits ran over an int)
   return (v >= 0 && v < MAX_MODELS) ? v : -1;
 }
 static int ueNextFreeModelIdx() { for (uint8_t i = 0; i < MAX_MODELS; i++) if (!modelExists(i)) return (int)i; return -1; }
@@ -2482,15 +2603,15 @@ static uint8_t ueModelDelete(const char* name) {
   if ((uint8_t)idx == g_eeGeneral.currModel) return NACK_ACTIVE;
   return deleteModel((uint8_t)idx) == 0 ? 0 : NACK_PUSH_IO;
 }
-// SELECT (mono). Native safety-gate; load with alarms=false (no blocking dialog from the companion tick).
+// SELECT (mono). As the radio's own model select: the start-up checks run, RF held until they pass (ue3x-alerts, Q2).
 static uint8_t ueModelSelect(const char* name) {
-  if (isThrottleWarningAlertNeeded()) return NACK_UNSAFE;
+  if (ueModelMayBeLive()) return NACK_UNSAFE;   // ue3x-sec (S-15)   // ue3x-alerts
   int idx = ueModelIdxFromName(name); if (idx < 0 || !modelExists((uint8_t)idx)) return NACK_NOT_FOUND;
   if ((uint8_t)idx == g_eeGeneral.currModel) return 0;          // already active
   storageFlushCurrentModel();
   storageCheck(true);
   g_eeGeneral.currModel = (uint8_t)idx;
-  loadModel((uint8_t)idx, false);
+  loadModel((uint8_t)idx, true);   // ue3x-alerts
   storageDirty(EE_GENERAL);
   storageCheck(true);
   return 0;
@@ -2500,7 +2621,7 @@ static uint8_t ueModelSelect(const char* name) {
 // Same native safety gate as SELECT (throttle must be idle).
 #if defined(STORAGE_MODELSLIST)
 static uint8_t ueModelNew() {
-  if (isThrottleWarningAlertNeeded()) return NACK_UNSAFE;
+  if (ueModelMayBeLive() || isThrottleWarningAlertNeeded()) return NACK_UNSAFE;   // ue3x-sec (S-15)
   storageFlushCurrentModel();
   storageCheck(true);
   MainWindow::instance()->enableWidgetRefresh(false);           // pause refresh across the g_model reset
@@ -2518,7 +2639,7 @@ static uint8_t ueModelNew() {
 }
 #else
 static uint8_t ueModelNew() {
-  if (isThrottleWarningAlertNeeded()) return NACK_UNSAFE;
+  if (ueModelMayBeLive() || isThrottleWarningAlertNeeded()) return NACK_UNSAFE;   // ue3x-sec (S-15)
   int idx = ueNextFreeModelIdx(); if (idx < 0) return NACK_PUSH_IO;
   storageFlushCurrentModel();
   storageCheck(true);
@@ -2537,7 +2658,7 @@ static uint8_t ueModelNew() {
 // cleared first, so an empty body deletes it. Only that entry may appear, and its function must be available as a
 // global function in this build, else the entry is restored and the write refused.
 static uint8_t ueFnApply(bool model, uint8_t idx, int16_t swRaw, int16_t srcRaw, const uint8_t* y, uint16_t n);
-static uint8_t ueFnApplyLocked(bool model, CustomFunctionData* fns, uint8_t idx, const CustomFunctionData& saved,
+static uint8_t ueFnApplyLocked(bool model, Ue3xFnList fns, uint8_t idx, const CustomFunctionData& saved,   // ue3x-arena
                                int16_t swRaw, int16_t srcRaw, uint16_t n);
 static char ueFnBuf[208];   // the entry's YAML, parsed in place
 static uint8_t ueGfApply(uint8_t idx, int16_t swRaw, int16_t srcRaw, const uint8_t* y, uint16_t n) {
@@ -2553,21 +2674,17 @@ static uint8_t ueFnApply(bool model, uint8_t idx, int16_t swRaw, int16_t srcRaw,
   char* const buf = ueFnBuf;
   memcpy(buf, y, n); buf[n] = 0;
   if (strncmp(buf, "customFn:\n", 10) != 0) return NACK_BAD_TYPE;
-  char want[8]; char* w = appendStr(want, "  "); w = appendInt(w, idx); *w++ = ':'; *w = 0;
-  for (char* line = buf; *line; ) {                                 // shape check: no other top-level key / entry
-    char* nl = strchr(line, '\n'); size_t L = nl ? (size_t)(nl - line) : strlen(line);
-    uint8_t ind = 0; while (ind < L && line[ind] == ' ') ind++;
-    if (L > 0 && ind == 0 && strncmp(line, "customFn:", 9) != 0) return NACK_BAD_TYPE;
-    if (ind == 2 && (strncmp(line, want, strlen(want)) != 0 || L != strlen(want))) return NACK_BAD_TYPE;
-    if (!nl) break; line = nl + 1;
-  }
-  CustomFunctionData* fns = model ? g_model.customFn : g_eeGeneral.customFn;
+  // ue3x-sec (S-07): the whole text, all n bytes, is this one entry and nothing else (ue3xsec::fnYamlShapeOk). The
+  // check here stopped at a NUL and looked at two indents only, while the parser reads all n bytes at any indent. [ue3x-sec]
+  if (!ue3xsec::fnYamlShapeOk(buf, n, idx)) return NACK_BAD_TYPE;   // ue3x-sec
+  Ue3xFnList fns = { model };   // ue3x-arena: fns[i] looks the entry up in the arena every time
   CustomFunctionData saved = fns[idx];
   if (swRaw != 0x7FFF && (swRaw < SWSRC_FIRST || swRaw > SWSRC_LAST)) return NACK_OUT_OF_RANGE;
   // s55: the mixer task evaluates these entries every cycle. The entry is cleared and rebuilt below, so hold the mixer
   // for that short time: an engaged Override (throttle cut) must never be seen half-written (switch 0 = off).
   mixerTaskLock();
   uint8_t r = ueFnApplyLocked(model, fns, idx, saved, swRaw, srcRaw, n);
+  ue3xFnTrim(model);   // ue3x-arena: give back empty entries at the end of the list (a delete, a refused write, the parser's spare one)
   mixerTaskUnlock();
   if (r) return r;
   // a Lua function script (Play Script, RGB LED) is loaded with the model's scripts: reload them, as EdgeTX's SF menu does
@@ -2577,9 +2694,10 @@ static uint8_t ueFnApply(bool model, uint8_t idx, int16_t swRaw, int16_t srcRaw,
     LUA_LOAD_MODEL_SCRIPTS();
   return 0;
 }
-static uint8_t ueFnApplyLocked(bool model, CustomFunctionData* fns, uint8_t idx, const CustomFunctionData& saved,
+static uint8_t ueFnApplyLocked(bool model, Ue3xFnList fns, uint8_t idx, const CustomFunctionData& saved,   // ue3x-arena
                                int16_t swRaw, int16_t srcRaw, uint16_t n) {
   char* const buf = ueFnBuf;
+  if (swRaw != 0 && !ue3xFnAlloc(model, idx)) return NACK_OUT_OF_RANGE;   // ue3x-arena: the arena is full
   memset(&fns[idx], 0, sizeof(CustomFunctionData));
   if (swRaw == 0) { storageDirty(model ? EE_MODEL : EE_GENERAL); return 0; }           // no trigger = deleted (EdgeTX lists only triggered ones)
   YamlTreeWalker tree;
@@ -2588,13 +2706,14 @@ static uint8_t ueFnApplyLocked(bool model, CustomFunctionData* fns, uint8_t idx,
   yp.parse(buf, (unsigned)n);
   CustomFunctionData* cf = &fns[idx];
   // The radio names the references (ADR-0028 split): trigger switch, and the source of Volume/Backlight/Play Value.
-  cf->swtch = (swRaw == 0x7FFF) ? saved.swtch : swRaw;
+  cf->swtch = (swRaw == 0x7FFF) ? saved.swtch : ue3xSwFromWire(swRaw);   // ue3x-arena
   uint8_t fn = CFN_FUNC(cf);
   if (srcRaw != 0x7FFF && (fn == FUNC_VOLUME || fn == FUNC_BACKLIGHT || fn == FUNC_PLAY_VALUE)) {
-    if (srcRaw < 0 || srcRaw > MIXSRC_LAST) { *cf = saved; return NACK_OUT_OF_RANGE; }
-    CFN_PARAM(cf) = srcRaw;
+    if (srcRaw < 0 || srcRaw > UE3X_WSRC_LAST) { *cf = saved; return NACK_OUT_OF_RANGE; }   // ue3x-arena
+    CFN_PARAM(cf) = 0; CFN_PARAM_SRC(cf) = ue3xSrcFromWire(srcRaw);   // ue3x-arena
   }
-  if (cf->swtch && !isAssignableFunctionAvailable(fn, model)) { *cf = saved; return NACK_OUT_OF_RANGE; }
+  if (!cf->swtch.isNone() && !isAssignableFunctionAvailable(fn, model)) { *cf = saved; return NACK_OUT_OF_RANGE; }   // ue3x-arena
+  if (!ue3xFnParamsValid(cf)) { *cf = saved; return NACK_OUT_OF_RANGE; }   // ue3x-sec (S-03): a channel, timer, GVar, module, reset target or sound that does not exist
   storageDirty(model ? EE_MODEL : EE_GENERAL);
   return 0;
 }
@@ -2927,42 +3046,17 @@ static size_t buildHomePayload(uint8_t* p) {
 // and mirror that exact discipline for Expos/LS/SF with a generic array shift so
 // the control path is never touched mid-edit. Returns 0 or a NACK reason.
 // Counts the used items in a fixed array (an item is "used" per its own validity).
-static uint8_t listUsedExpos() { uint8_t n=0; for (uint8_t i=0;i<MAX_EXPOS;i++) if (EXPO_VALID(&g_model.expoData[i])) n++; return n; }
+static uint8_t listUsedExpos() { /* ue3x-arena */ uint8_t n=0; for (uint8_t i=0;i<MAX_EXPOS;i++) if (EXPO_VALID(ue3xExpo(i))) n++; return n; }
 
-// Generic array shift helpers (item-size agnostic), under mixer stop.
-static void arrInsert(void* base, size_t itemSz, uint8_t cap, uint8_t idx) {
-  uint8_t* p = (uint8_t*)base + (size_t)idx*itemSz;
-  memmove(p+itemSz, p, (size_t)(cap-(idx+1))*itemSz);
-  memclear(p, itemSz);
-}
-static void arrDelete(void* base, size_t itemSz, uint8_t cap, uint8_t idx) {
-  uint8_t* p = (uint8_t*)base + (size_t)idx*itemSz;
-  memmove(p, p+itemSz, (size_t)(cap-(idx+1))*itemSz);
-  memclear((uint8_t*)base + (size_t)(cap-1)*itemSz, itemSz);
-}
+// ue3x-arena: the generic array shift helpers (arrInsert / arrDelete) are gone: the lists live in the model arena and
+// are edited with EdgeTX's insertExpo / deleteExpo / insertMix / deleteMix.
 
 // s57: EdgeTX's own new-input defaults — colorlcd insertExpo(idx, input) (model_inputs.cpp); the 128x64/212x64 GUI's
 // insertExpo(idx) (stdlcd model_inputs.cpp) also steps on to the next source the radio has.
-static void ueInsertExpoLikeEdgeTX(uint8_t at, uint8_t chn) {
-  mixerTaskStop();
-  arrInsert(g_model.expoData, sizeof(ExpoData), MAX_EXPOS, at);
-  ExpoData* e = &g_model.expoData[at];
-#if defined(COLORLCD)
-  if (chn >= adcGetMaxInputs(ADC_INPUT_MAIN)) e->srcRaw = MIXSRC_FIRST_STICK + chn;
-  else e->srcRaw = MIXSRC_FIRST_STICK + inputMappingChannelOrder(chn);
-#else
-  for (int i = chn + 1; i < INPUTSRC_LAST; i++) {
-    if (i > adcGetMaxInputs(ADC_INPUT_MAIN)) e->srcRaw = MIXSRC_FIRST_STICK - 1 + i;
-    else e->srcRaw = MIXSRC_FIRST_STICK + inputMappingChannelOrder(i - 1);
-    if (isSourceAvailable(e->srcRaw)) break;
-  }
-#endif
-  e->curve.type = CURVE_REF_EXPO;
-  e->mode = 3;   // pos+neg
-  e->chn = chn;
-  e->weight = 100;
-  mixerTaskStart();
-  storageDirty(EE_MODEL);
+// ue3x-arena: on EdgeTX main the insert, its defaults and the arena slot are EdgeTX's own insertExpo (expos.cpp), one
+// function for every screen type. Returns false when the model arena is full.
+static bool ueInsertExpoLikeEdgeTX(uint8_t at, uint8_t chn) {
+  return ue3xInsertExpo(at, chn);   // ue3x-arena
 }
 
 static uint8_t doListOp(uint16_t base, uint16_t index, uint8_t op, uint16_t arg) {
@@ -2980,28 +3074,28 @@ static uint8_t doListOp(uint16_t base, uint16_t index, uint8_t op, uint16_t arg)
         // arg = the chosen channel + 1. The line goes where EdgeTX puts it: after every line of a lower channel.
         ch = (uint8_t)(arg - 1);
         if (arg > MAX_OUTPUT_CHANNELS) return NACK_OUT_OF_RANGE;
-        for (at = 0; at < used && g_model.mixData[at].destCh <= ch; at++) {}
+        for (at = 0; at < used && ue3xMix(at)->destCh <= ch; at++) {}   // ue3x-arena
       }
       else if (op == LIST_APPEND) {
         at = used;
-        ch = used ? (uint8_t)(g_model.mixData[used-1].destCh + 1) : 0;
+        ch = used ? (uint8_t)(ue3xMix(used-1)->destCh + 1) : 0;   // ue3x-arena
         if (ch >= MAX_OUTPUT_CHANNELS) ch = (uint8_t)(MAX_OUTPUT_CHANNELS - 1);
       }
       else {
         if (index >= used && used) return NACK_OUT_OF_RANGE;
         uint8_t ref = (used ? (index < used ? (uint8_t)index : (uint8_t)(used-1)) : 0);
-        ch = used ? g_model.mixData[ref].destCh : 0;
+        ch = used ? ue3xMix(ref)->destCh : 0;   // ue3x-arena
         at = (op == LIST_INSERT_AFTER) ? (uint8_t)(ref + 1) : ref;   // after -> ref+1
       }
+      if (at > used) at = used;   // ue3x-sec (S-17): never past the end of the list ("insert after" on an empty list gave 1)
       if (at > MAX_MIXERS-1) at = MAX_MIXERS-1;
-      insertMix(at, ch); return 0;
+      return ue3xInsertMix(at, ch) ? 0 : NACK_OUT_OF_RANGE;   // ue3x-arena: refused when the model arena is full
     }
     case CFG_INPUT_BASE: {
       uint8_t used = listUsedExpos();
       if (op == LIST_DELETE) {
         if (index>=used) return NACK_OUT_OF_RANGE;
-        mixerTaskStop(); arrDelete(g_model.expoData, sizeof(ExpoData), MAX_EXPOS, (uint8_t)index); mixerTaskStart();
-        storageDirty(EE_MODEL); return 0;
+        deleteExpo((uint8_t)index); return 0;   // ue3x-arena: EdgeTX's own delete (mixer stopped, storageDirty inside)
       }
       if (used >= MAX_EXPOS) return NACK_OUT_OF_RANGE;
       // insert on the SAME input channel (chn) as the reference line.
@@ -3011,36 +3105,32 @@ static uint8_t doListOp(uint16_t base, uint16_t index, uint8_t op, uint16_t arg)
         // EdgeTX's insertExpo(index, input) at EdgeTX's place (after every line of a lower input), with its defaults.
         if (arg > MAX_INPUTS) return NACK_OUT_OF_RANGE;
         chn = (uint8_t)(arg - 1);
-        for (at = 0; at < used && g_model.expoData[at].chn <= chn; at++) {}
-        ueInsertExpoLikeEdgeTX(at, chn); return 0;
+        for (at = 0; at < used && ue3xExpo(at)->chn <= chn; at++) {}   // ue3x-arena
+        return ueInsertExpoLikeEdgeTX(at, chn) ? 0 : NACK_OUT_OF_RANGE;   // ue3x-arena: refused when the model arena is full
       }
       // BUG-004: "＋ New input" (APPEND) must create a NEW input — the NEXT channel after the last —
       // not another expo line on the last input (that produced IN6 nesting under IN5). INSERT/
       // INSERT_AFTER (from a line's menu) still keep the ref line's chn = add a line within that input.
       if (op == LIST_APPEND) {
         at = used;
-        chn = used ? (uint8_t)(g_model.expoData[used-1].chn + 1) : 0;
+        chn = used ? (uint8_t)(ue3xExpo(used-1)->chn + 1) : 0;   // ue3x-arena
         if (chn >= MAX_INPUTS) chn = (uint8_t)(MAX_INPUTS - 1);
       }
       else {
         if (index >= used && used) return NACK_OUT_OF_RANGE;
         uint8_t ref = (used ? (index < used ? (uint8_t)index : (uint8_t)(used-1)) : 0);
-        chn = used ? g_model.expoData[ref].chn : 0;
+        chn = used ? ue3xExpo(ref)->chn : 0;   // ue3x-arena
         at = (op == LIST_INSERT_AFTER) ? (uint8_t)(ref + 1) : ref;
       }
+      if (at > used) at = used;   // ue3x-sec (S-17)
       if (at > MAX_EXPOS-1) at = MAX_EXPOS-1;
-      mixerTaskStop();
-      arrInsert(g_model.expoData, sizeof(ExpoData), MAX_EXPOS, at);
-      ExpoData* e = &g_model.expoData[at];
-      e->srcRaw = MIXSRC_FIRST_STICK;     // sane default; user picks Source next
-      e->weight = 100; e->mode = 3;       // pos+neg, 100%
-      e->chn = chn;
-      mixerTaskStart(); storageDirty(EE_MODEL); return 0;
+      // ue3x-arena: the same line as before (first stick, 100 %, pos+neg; the user picks Source next), in an arena slot
+      return ue3xInsertExpoPlain(at, chn) ? 0 : NACK_OUT_OF_RANGE;   // ue3x-arena: refused when the model arena is full
     }
     case CFG_LS_BASE: {
       if (index>=MAX_LOGICAL_SWITCHES) return NACK_OUT_OF_RANGE;
       if (op == LIST_DELETE) {
-        memclear(&g_model.logicalSw[index], sizeof(LogicalSwitchData));
+        ue3xLswClear((uint8_t)index);   // ue3x-arena
         storageDirty(EE_MODEL); return 0;
       }
       // LS/SF are FIXED-size lists (no insert/append) — clearing is the "delete".
@@ -3049,7 +3139,7 @@ static uint8_t doListOp(uint16_t base, uint16_t index, uint8_t op, uint16_t arg)
     case CFG_SF_BASE: {
       if (index>=MAX_SPECIAL_FUNCTIONS) return NACK_OUT_OF_RANGE;
       if (op == LIST_DELETE) {
-        memclear(&g_model.customFn[index], sizeof(CustomFunctionData));
+        ue3xCustomFnClear((uint8_t)index);   // ue3x-arena
         storageDirty(EE_MODEL); return 0;
       }
       return NACK_BAD_TYPE;
@@ -3093,6 +3183,11 @@ static void ueStopAppModActions()
   s_appModMask = 0;
 }
 
+// ue3x-sec (S-19): work per tick. Frames handed out this tick, and whether one of them worked on the card.
+static uint8_t s_tickFrames = 0;     // ue3x-sec
+static bool    s_tickSdDone = false; // ue3x-sec
+static inline bool ueDrainMore() { return s_tickFrames < ue3xsec::MAX_FRAMES_PER_TICK && !s_tickSdDone; }   // ue3x-sec
+
 // Decoder callback: one decoded, CRC-valid frame.
 static void onFrame(const Message& m, void*)
 {
@@ -3107,6 +3202,17 @@ static void onFrame(const Message& m, void*)
 
   // Feed link state first (handshake/heartbeat tracking + re-attach on resumed traffic).
   s_link.onMessage(m, s_nowMs);
+
+  // ue3x-sec (S-19): count the frame for this tick's limit; a request that works on the card ends this tick's receive loop
+  s_tickFrames++;   // ue3x-sec
+  if (ue3xsec::isSdHeavy(m.type)) s_tickSdDone = true;   // ue3x-sec
+  // ue3x-sec (S-08, S-28): before HELLO only HELLO, the keepalive, the three firmware reads and the stream
+  // subscriptions are taken. Any other request is answered NACK_NOT_ATTACHED here, whatever its handler checks. [ue3x-sec]
+  if (ue3xsec::refusedNotAttached(m.type, s_link.companionInputAllowed())) {   // ue3x-sec
+    uint8_t nk[2] = { m.seq, NACK_NOT_ATTACHED };   // ue3x-sec
+    emitMsg(MSG_NACK, nk, 2);   // ue3x-sec
+    return;   // ue3x-sec
+  }   // ue3x-sec
 
   uint8_t f[MAX_FRAME_WIRE]; size_t n;
 
@@ -3160,6 +3266,9 @@ static void onFrame(const Message& m, void*)
       uint16_t id = (uint16_t)(m.payload[0] | (m.payload[1] << 8));
       uint8_t type = m.payload[2], len = m.payload[3];
       if ((size_t)(4 + len) > m.len) reason = NACK_BAD_LENGTH;
+      // ue3x-sec (S-02, S-15, S-22, S-23): module, stick mode, throttle and output reverse, the throttle-idle
+      // settings, USB mode and AUX1 mode are not written while the model may be live [ue3x-sec]
+      else if (ue3xsec::cfgRefusedWhileLive(id, NUM_MODULES) && ueModelMayBeLive()) reason = NACK_UNSAFE;   // ue3x-sec
       else reason = cfgSet(id, type, &m.payload[4], len);
     }
     if (reason == 0) {
@@ -3173,7 +3282,10 @@ static void onFrame(const Message& m, void*)
   }
   else if (m.type == MSG_CAL) {
     // Calibration (Set 4): drive EdgeTX's own adcCalib* via {u8 op}. GATED on ATTACHED (writes g_eeGeneral).
-    if (s_link.companionInputAllowed() && m.len >= 1) ueCalHandle(m.payload[0]);
+    if (s_link.companionInputAllowed() && m.len >= 1) {   // ue3x-sec
+      uint8_t reason = ueCalHandle(m.payload[0]);   // ue3x-sec
+      if (reason) { uint8_t nk[2] = { m.seq, reason }; emitMsg(MSG_NACK, nk, 2); }   // ue3x-sec (S-06): a refusal is answered; a step taken stays unanswered as before
+    }   // ue3x-sec
   }
   else if (m.type == MSG_MOD_ACTION) {
     // Set 3c: bind / range / stop on a module via EdgeTX's own setModuleMode. GATED on ATTACHED.
@@ -3185,7 +3297,9 @@ static void onFrame(const Message& m, void*)
     else if (m.payload[0] >= NUM_MODULES) reason = NACK_OUT_OF_RANGE;
     else {
       uint8_t mod = m.payload[0], act = m.payload[1];
-      if (act == 1 && !isModuleBindRangeAvailable(mod)) reason = NACK_UNSUPPORTED;
+      if (act > 2) reason = NACK_OUT_OF_RANGE;                                      // ue3x-sec: 0 stop, 1 bind, 2 range
+      else if (act != 0 && ueModelMayBeLive()) reason = NACK_UNSAFE;                // ue3x-sec (S-02): no bind or range check on a live model; stop always works
+      else if (act == 1 && !isModuleBindRangeAvailable(mod)) reason = NACK_UNSUPPORTED;   // ue3x-sec
       else if (act == 2 && !isModuleRangeAvailable(mod)) reason = NACK_UNSUPPORTED;
       else {
         ModuleSettingsMode md = (act == 1) ? MODULE_MODE_BIND
@@ -3273,7 +3387,7 @@ static void onFrame(const Message& m, void*)
       if (proto == 2 && d && n >= 1) {
         bool internal = isModuleCrossfire(INTERNAL_MODULE);
         bool crsf = internal || isModuleCrossfire(EXTERNAL_MODULE);
-        if (crsf && outputTelemetryBuffer.isAvailable() && n <= TELEMETRY_OUTPUT_BUFFER_SIZE) {
+        if (crsf && outputTelemetryBuffer.isAvailable() && (unsigned)n + 4 <= TELEMETRY_OUTPUT_BUFFER_SIZE) {   // ue3x-sec (S-29): address, length, command and up to 2 CRC bytes go in too
           uint8_t command = d[0];
           uint8_t length  = (uint8_t)(n - 1);   // payload bytes after the command
           outputTelemetryBuffer.pushByte(MODULE_ADDRESS);
@@ -3350,18 +3464,18 @@ static void onFrame(const Message& m, void*)
     // Value-space anchors (docs/12). The APP names sources/switches/curves from
     // these — no strings on the wire, so a future stringless MCU works unchanged.
     static const struct { uint8_t key; int16_t val; } CAPS_TAB[] = {
-      { CAP_SRC_NONE, MIXSRC_NONE },
-      { CAP_SRC_INPUT, MIXSRC_FIRST_INPUT }, { CAP_N_INPUT, MAX_INPUTS },
-      { CAP_SRC_STICK, MIXSRC_FIRST_STICK }, { CAP_N_STICK, MAX_STICKS },
-      { CAP_SRC_POT, MIXSRC_FIRST_POT },     { CAP_N_POT, MAX_POTS },
-      { CAP_SRC_MAX, MIXSRC_MAX },
-      { CAP_SRC_TRIM, MIXSRC_FIRST_TRIM },   { CAP_N_TRIM, MAX_TRIMS },
-      { CAP_SRC_SW, MIXSRC_FIRST_SWITCH },   { CAP_N_SW, MAX_SWITCHES },
-      { CAP_SRC_LS, MIXSRC_FIRST_LOGICAL_SWITCH }, { CAP_N_LS, MAX_LOGICAL_SWITCHES },
-      { CAP_SRC_CH, MIXSRC_FIRST_CH },       { CAP_N_CH, MAX_OUTPUT_CHANNELS },
-      { CAP_SRC_GV, MIXSRC_FIRST_GVAR },     { CAP_N_GV, MAX_GVARS },
-      { CAP_SRC_TELE, MIXSRC_FIRST_TELEM },  { CAP_N_TELE, MAX_TELEMETRY_SENSORS },
-      { CAP_SRC_LAST, MIXSRC_LAST },
+      { CAP_SRC_NONE, UE3X_WSRC_NONE },   // ue3x-arena
+      { CAP_SRC_INPUT, UE3X_WSRC_FIRST_INPUT }, { CAP_N_INPUT, MAX_INPUTS },   // ue3x-arena
+      { CAP_SRC_STICK, UE3X_WSRC_FIRST_STICK }, { CAP_N_STICK, MAX_STICKS },   // ue3x-arena
+      { CAP_SRC_POT, UE3X_WSRC_FIRST_POT },     { CAP_N_POT, MAX_POTS },   // ue3x-arena
+      { CAP_SRC_MAX, UE3X_WSRC_MAX },   // ue3x-arena
+      { CAP_SRC_TRIM, UE3X_WSRC_FIRST_TRIM },   { CAP_N_TRIM, MAX_TRIMS },   // ue3x-arena
+      { CAP_SRC_SW, UE3X_WSRC_FIRST_SWITCH },   { CAP_N_SW, MAX_SWITCHES },   // ue3x-arena
+      { CAP_SRC_LS, UE3X_WSRC_FIRST_LOGICAL_SWITCH }, { CAP_N_LS, MAX_LOGICAL_SWITCHES },   // ue3x-arena
+      { CAP_SRC_CH, UE3X_WSRC_FIRST_CH },       { CAP_N_CH, MAX_OUTPUT_CHANNELS },   // ue3x-arena
+      { CAP_SRC_GV, UE3X_WSRC_FIRST_GVAR },     { CAP_N_GV, MAX_GVARS },   // ue3x-arena
+      { CAP_SRC_TELE, UE3X_WSRC_FIRST_TELEM },  { CAP_N_TELE, MAX_TELEMETRY_SENSORS },   // ue3x-arena
+      { CAP_SRC_LAST, UE3X_WSRC_LAST },   // ue3x-arena
       { CAP_SW_SW, SWSRC_FIRST_SWITCH },     { CAP_SW_TRIM, SWSRC_FIRST_TRIM },
       { CAP_SW_LS, SWSRC_FIRST_LOGICAL_SWITCH }, { CAP_SW_ON, SWSRC_ON },
       { CAP_SW_LAST, SWSRC_LAST },
@@ -3393,7 +3507,8 @@ static void onFrame(const Message& m, void*)
     rp[o++] = 2;    // ver (2 = + firmware identity tail, s38)
     rp[o++] = 12;   // uidLen
     for (uint8_t w = 0; w < 3; ++w)
-      for (uint8_t b = 0; b < 4; ++b) rp[o++] = (uint8_t)(cpu_uid[w] >> (8 * b));
+      for (uint8_t b = 0; b < 4; ++b)   // ue3x-sec (S-28): zeros until the peer is attached (the field keeps its place)
+        rp[o++] = ue3xsec::uidMayLeave(s_link.companionInputAllowed()) ? (uint8_t)(cpu_uid[w] >> (8 * b)) : 0;   // ue3x-sec
     size_t cntAt = o++; uint8_t cnt = 0;
     for (uint8_t i = 0; enum_Functions[i].str && cnt < 40; ++i) {
       if (!isAssignableFunctionAvailable(enum_Functions[i].id, true)) continue;
@@ -3455,6 +3570,7 @@ static void onFrame(const Message& m, void*)
     if (pl == 0 || (uint32_t)(1 + pl) > m.len || pl >= sizeof(path)) pl = 0;
     for (uint8_t i = 0; i < pl; ++i) path[i] = (char)m.payload[1 + i];
     path[pl] = 0;
+    if (pl && !ueSdReadable(path)) pl = 0;   // ue3x-sec (S-08)
     uint8_t p[240]; size_t o = 1; uint8_t cnt = 0;
     DIR dir; FILINFO fno;
     if (pl && f_opendir(&dir, path) == FR_OK) {
@@ -3489,6 +3605,7 @@ static void onFrame(const Message& m, void*)
     for (uint8_t i = 0; i < pl; ++i) path[i] = (char)m.payload[o++];
     path[pl] = 0;
     uint8_t mx = pl ? m.payload[o++] : 0; if (mx > 8) mx = 8;
+    if (pl && !ueSdReadable(path)) mx = 0;   // ue3x-sec (S-08)
     uint32_t bts = pl ? (uint32_t)m.payload[o] | ((uint32_t)m.payload[o+1]<<8) | ((uint32_t)m.payload[o+2]<<16) | ((uint32_t)m.payload[o+3]<<24) : 0;
     o += 4;
     uint8_t bnl = (pl && o < m.len) ? m.payload[o++] : 0; if (bnl >= sizeof(before) || (uint32_t)(o + bnl) > m.len) bnl = 0;
@@ -3529,8 +3646,18 @@ static void onFrame(const Message& m, void*)
     if (pl == 0 || (uint32_t)(1 + pl) > m.len || pl >= sizeof(path)) return;
     for (uint8_t i = 0; i < pl; ++i) path[i] = (char)m.payload[1 + i];
     path[pl] = 0;
+    if (!ueSdReadable(path)) {   // ue3x-sec (S-08): answered like a file that cannot be opened
+      uint8_t ab[3] = { (uint8_t)(s_bulkXferId & 0xFF), (uint8_t)(s_bulkXferId >> 8), 1 };   // ue3x-sec
+      emitMsg(MSG_BULK_ABORT, ab, sizeof(ab)); return;   // ue3x-sec
+    }   // ue3x-sec
     const char* base = path; for (const char* q = path; *q; ++q) if (*q == '/') base = q + 1;
-    ueStartFilePull(path, base, BULK_LOG);
+    // s77 (ADR-0069): an optional {u32 offset, u32 len} after the path pulls only that range (len 0 = to the end)
+    if (m.len >= (uint32_t)(1 + pl + 8)) {
+      const uint8_t* r = m.payload + 1 + pl;
+      uint32_t off = (uint32_t)r[0] | ((uint32_t)r[1] << 8) | ((uint32_t)r[2] << 16) | ((uint32_t)r[3] << 24);
+      uint32_t len = (uint32_t)r[4] | ((uint32_t)r[5] << 8) | ((uint32_t)r[6] << 16) | ((uint32_t)r[7] << 24);
+      ueStartFilePull(path, base, BULK_LOG, true, off, len);
+    } else ueStartFilePull(path, base, BULK_LOG);
   }
   else if (m.type == MSG_SD_DIR) {
     // s54 (ADR-0059): one page of a folder, folders AND files, in the folder's own order, from entry [start] on; names that
@@ -3538,6 +3665,7 @@ static void onFrame(const Message& m, void*)
     // reply: {u8 reqSeq, u8 count, u8 flags, u16 next, [entries]} — reqSeq lets the app drop a page it no longer wants
     static uint8_t p[240]; uint16_t o = 5; uint8_t cnt = 0, flags = 0; uint16_t idx = 0, start = 0;
     char path[80]; int pl = ueReadPath(m, 0, path, sizeof(path));
+    if (pl > 0 && !ueSdReadable(path)) pl = -1;   // ue3x-sec (S-08): "no such folder"
     if (pl > 0 && (uint32_t)(1 + pl + 2) <= m.len) start = (uint16_t)(m.payload[1 + pl] | (m.payload[2 + pl] << 8));
     DIR dir; FILINFO fno;
     if (pl > 0 && f_opendir(&dir, path) == FR_OK) {
@@ -3566,6 +3694,7 @@ static void onFrame(const Message& m, void*)
     if (!s_link.companionInputAllowed()) reason = NACK_NOT_ATTACHED;
     else if (ueReadPath(m, 0, path, sizeof(path)) < 0) reason = NACK_BAD_LENGTH;
     else if (!ueSdWritable(path)) reason = NACK_SD_PATH;
+    else if (ue3xsec::isScriptPath(path) && ueModelMayBeLive()) reason = NACK_UNSAFE;   // ue3x-sec (S-14)
     else {
       FRESULT r = (m.type == MSG_SD_DELETE) ? f_unlink(path) : f_mkdir(path);
       if (r == FR_NO_FILE || r == FR_NO_PATH) reason = NACK_NOT_FOUND;
@@ -3591,6 +3720,18 @@ static void onFrame(const Message& m, void*)
     else                                 reason = ueModelSelect(nm);
     if (reason == 0) { uint8_t a[1] = { m.seq }; emitMsg(MSG_ACK, a, 1); }
     else { uint8_t nk[2] = { m.seq, reason }; emitMsg(MSG_NACK, nk, 2); }
+  }
+  else if (m.type == MSG_ALERT_ACK) {   // ue3x-alerts (E6): the acknowledge of one alert, by id and generation
+    // Owner decision Q1 (2026-11-23): any attached peer may acknowledge any acknowledgeable alert, RF-holding checks
+    // included; a throttle or switch check only with the confirm bit (hold-to-confirm in the app), and the radio
+    // beeps when a check is passed from here (alertAck). Pairing (S-01) plugs into ueAlertRemotePolicy.   // ue3x-alerts
+    uint8_t reason;   // ue3x-alerts
+    ue3xalerts::Ack a;   // ue3x-alerts
+    if (!s_link.companionInputAllowed()) reason = NACK_NOT_ATTACHED;   // ue3x-alerts
+    else if (!ue3xalerts::decodeAck(m.payload, m.len, a)) reason = NACK_BAD_LENGTH;   // ue3x-alerts
+    else reason = ue3xalerts::nackReason(alertAck(a.id, a.gen, ALERT_ACK_REMOTE, a.confirmed));   // ue3x-alerts
+    if (reason == 0) { uint8_t ak[1] = { m.seq }; emitMsg(MSG_ACK, ak, 1); }   // ue3x-alerts
+    else { uint8_t nk[2] = { m.seq, reason }; emitMsg(MSG_NACK, nk, 2); }   // ue3x-alerts
   }
   else if (m.type == MSG_MODEL_NEW || m.type == MSG_GF_SET || m.type == MSG_SF_SET) {   // s36 (ADR-0038), s55
     uint8_t reason;
@@ -3641,6 +3782,28 @@ static void ueModelChangeTick() {
   emitMsg(MSG_MODEL_CHANGED, p, (uint16_t)(1 + l));
 }
 
+// ue3x-alerts (ALERT-STATES.md §3.4): the alert table (radio/src/alerts.h) to a peer that advertised CAP_ALERTS, as
+// state: on every (re)attach, on every change, and again every second while it is not empty or for 2 s after a
+// change (a frame is dropped whole when the TX ring is full). Read in the menus task, which owns the table.   // ue3x-alerts
+static bool     s_alertsSentValid = false;   // ue3x-alerts: a table went out since this attach
+static uint16_t s_alertsSentSeq = 0;         // ue3x-alerts
+static uint32_t s_alertsSentMs = 0;          // ue3x-alerts
+static uint32_t s_alertsChangedMs = 0;       // ue3x-alerts
+static bool ueAlertRemotePolicy(const AlertEntry& e) { return ue3xalerts::remoteAckAllowed(e, false); }   // ue3x-alerts: S-01 not built
+static void ueAlertsTick() {   // ue3x-alerts
+  if (!s_link.companionInputAllowed() || !(s_peerCaps & CAP_ALERTS)) { s_alertsSentValid = false; return; }   // ue3x-alerts
+  const AlertTable& t = alertsTable();   // ue3x-alerts
+  bool changed = s_alertsSentValid && t.seq != s_alertsSentSeq;   // ue3x-alerts
+  if (changed) s_alertsChangedMs = s_nowMs;   // ue3x-alerts
+  if (!ue3xalerts::due(!s_alertsSentValid, changed, t.count, s_nowMs - s_alertsSentMs, s_nowMs - s_alertsChangedMs)) return;   // ue3x-alerts
+  uint8_t p[ue3xalerts::MAX_BYTES];   // ue3x-alerts
+  size_t n = ue3xalerts::encode(t, p, sizeof(p));   // ue3x-alerts
+  if (!n) return;   // ue3x-alerts
+  emitMsg(MSG_ALERTS, p, (uint16_t)n);   // ue3x-alerts
+  if (!s_alertsSentValid) s_alertsChangedMs = s_nowMs;   // ue3x-alerts: an attach counts as a change (sent twice)
+  s_alertsSentValid = true; s_alertsSentSeq = t.seq; s_alertsSentMs = s_nowMs;   // ue3x-alerts
+}   // ue3x-alerts
+
 #if defined(UE_AUXLINK)
 // s52: release whatever the companion was doing on its transport — the same steps as a USB unplug below, without
 // touching the USB RX callback (the caller decides that). The app re-identifies on the next HELLO (R-IDFIRST).
@@ -3657,6 +3820,8 @@ static void ueLinkRelease()
   s_subTelemRaw.active = false; telemQueueSet(false);
   s_subSources.active = false; s_subModState.active = false;
   if (s_pushActive) ueModelPushDiscard();      // temp file dropped; the live model is untouched (atomic push)
+  if (s_bulkActive) { f_close(&s_bulkFile); s_bulkActive = false; }   // ue3x-sec (S-20): no file left open by a pull nobody reads
+  ueCalAbort();                                // ue3x-sec (S-06)
   s_uxOwner = false; s_sfHead = s_sfTail = 0;
   ueStopAppModActions();
   s_link.onTransportDown();
@@ -3685,12 +3850,12 @@ static void ueAuxDrainRx(bool usbUp)
 #else
     const uint16_t GUARD = 2048;
 #endif
-    while (guard++ < GUARD && s_auxDrv->getByte(s_auxCtx, &b) > 0) {
+    while (guard++ < GUARD && ueDrainMore() && s_auxDrv->getByte(s_auxCtx, &b) > 0) {   // ue3x-sec (S-19): the rest waits in the driver's buffer
       s_auxRxBytes++;
       if (s_via == UE_VIA_AUX) { s_dec.feed(&b, 1); holderRx = true; } else s_sniffDec.feed(&b, 1);
     }
   }
-  while (s_rxTail != s_rxHead) {
+  while (s_rxTail != s_rxHead && ueDrainMore()) {   // ue3x-sec (S-19): the rest waits in the ring
     b = s_rx[s_rxTail];
     s_rxTail = (uint16_t)((s_rxTail + 1) % RX_RING);
     if (s_via == UE_VIA_USB && usbUp) { s_dec.feed(&b, 1); holderRx = true; } else s_sniffDec.feed(&b, 1);
@@ -3715,7 +3880,7 @@ static void ueAuxDrainRx(bool usbUp)
 // C3 next to an older radio (1 byte) keeps the power in its own NVS.
 #include "ue_wireless.h"
 static const uint8_t MSG_LINK_RF = 0xE0;   // radio -> C3 only, never forwarded to the phone (provisional, research)
-extern swsrc_t ueParseSwitchName(const char* val, uint8_t len);
+extern SwitchRef ueParseSwitchRef(const char* val, uint8_t len);   // ue3x-arena: the hook gives a SwitchRef on EdgeTX main
 static swsrc_t  s_armSw = SWSRC_NONE;
 static bool     s_armed = false, s_armRead = false;
 static uint32_t s_armReadMs = 0, s_rfSentMs = 0;
@@ -3727,7 +3892,7 @@ static bool     s_wlEnsured = false;           // s69: the file's presence check
 static swsrc_t ueArmSwitchOf(const char* name, uint8_t len)
 {
   if (!len) return SWSRC_NONE;
-  swsrc_t sw = ueParseSwitchName(name, len);
+  swsrc_t sw = ue3xSwToWire(ueParseSwitchRef(name, len));   // ue3x-arena: kept as the 2.12 number, as before
   return (sw >= SWSRC_FIRST_IN_MIXES && sw <= SWSRC_LAST_IN_MIXES) ? sw : SWSRC_NONE;
 }
 // s69: the first time (SD card mounted, not handed to a computer), write /UE/WIRELESS.TXT with the defaults and a note per
@@ -3804,7 +3969,7 @@ static bool ueArmTick()
   ueWirelessFileEnsure();   // s69: once per boot
   if (!s_auxDrv) { s_armed = false; return false; }
   if (!s_armRead || (uint32_t)(s_nowMs - s_armReadMs) >= uewl::RELOAD_MS) { ueArmReload(); s_armRead = true; s_armReadMs = s_nowMs; }
-  bool armed = s_armSw != SWSRC_NONE && getSwitch(s_armSw);
+  bool armed = s_armSw != SWSRC_NONE && getSwitch(ue3xSwFromWire(s_armSw));   // ue3x-arena
   if (armed != s_armed) {
     s_armed = armed;
     ueAuxPower(!armed);
@@ -3819,8 +3984,31 @@ static bool ueArmTick()
 // (frame 0xE9 to the phone, wireless/esp32c3-bridge). Sent at once when it changes. Older C3s read only bytes 0-1.
 static const uint8_t UE_RF_F_USB_HELD = 0x01;
 static uint8_t s_rfFlags = 0;
+// R-BL-BONDSAFE (owner 2026-11-26, BAYLINK-PAIR-ANOTHER-CONTRACT.md §1): LINK_RF gains byte 3, the pair request
+// (ue_pair_logic.h): 0 = none, 0x40|n open the module's pairing window (phones kept), 0x80|n forget every phone; the
+// counter n (1..63) changes on each request and the same byte is sent every second afterwards. The module acts only on
+// a nonzero byte that differs from the last one it saw. Older C3s read bytes 0-2 only.
+// uePairRequest() is called from the menus/UI task (the ULTRAEDGE screen): it only leaves the action in s_pairPending;
+// ueRfKeepalive() (the companion tick) takes it. No SD/USB/port work on the caller's side.
+#include "ue_pair_logic.h"
+static volatile uint8_t s_pairPending = uepair::ACT_NONE;
+static uepair::Request s_pairReq;
+extern "C" void uePairRequest(uint8_t action)
+{
+  if (action == uepair::ACT_OPEN || action == uepair::ACT_FORGET) s_pairPending = action;
+}
 static void ueRfKeepalive()
 {
+  uint8_t act = __atomic_exchange_n(&s_pairPending, (uint8_t)uepair::ACT_NONE, __ATOMIC_ACQ_REL);
+  if (act != uepair::ACT_NONE) {
+    if (s_auxDrv) {
+      s_pairReq.request(act);
+      s_rfSentMs = s_nowMs - 1000;   // tell the C3 now
+      TRACE("UE link: pair request 0x%02x (%s)", (unsigned)s_pairReq.byte, act == uepair::ACT_OPEN ? "open window" : "forget phones");
+    } else {
+      TRACE("UE link: pair request %u dropped (no module port)", (unsigned)act);
+    }
+  }
   uint8_t flags = (s_via == UE_VIA_USB && s_companionActive && getSelectedUsbMode() == USB_SERIAL_MODE && usbStarted())
                   ? UE_RF_F_USB_HELD : 0;
   if (flags != s_rfFlags) {
@@ -3829,8 +4017,8 @@ static void ueRfKeepalive()
     TRACE("UE link: %s", flags ? "USB cable holds the companion (C3 told)" : "USB no longer holds the companion");
   }
   if (s_auxDrv && (uint32_t)(s_nowMs - s_rfSentMs) >= 1000) {
-    uint8_t p[3] = { (uint8_t)(s_armed ? 0 : 1), (uint8_t)s_rfDbm, s_rfFlags }, f[24];   // s69: power; s72: flags
-    size_t n = encodeFrame(MSG_LINK_RF, s_rfSeq++, p, 3, f, sizeof(f));
+    uint8_t p[4] = { (uint8_t)(s_armed ? 0 : 1), (uint8_t)s_rfDbm, s_rfFlags, s_pairReq.byte }, f[24];   // s69: power; s72: flags; pair request
+    size_t n = encodeFrame(MSG_LINK_RF, s_rfSeq++, p, sizeof(p), f, sizeof(f));
     for (size_t i = 0; i < n; ++i) {   // straight into the AUX ring, whichever transport holds the companion
       uint16_t next = (uint16_t)((s_auxTxHead + 1) % AUX_TX_RING);
       if (next == s_auxTxTail) break;
@@ -4371,6 +4559,93 @@ extern "C" void ueBleChoose(bool on)
   TRACE("UE link: UE-BLE %s from the radio's External RF list", on ? "on" : "off");
   ueRouteSet(on ? UE_ROUTE_BAY : UE_ROUTE_USB, true);
 }
+// ---- R-BAY-EXT-RF-OFF (owner 2026-11-22/23): BLE bay chosen while the model's External RF has the bay ----------------
+// The External RF setup is kept aside while the bay carries the link, so leaving BLE bay can put it back:
+// /UE/BAYRF/<model file>.BIN = "UEBR", version 1, sizeof(ModuleData), the model's name, the whole ModuleData (setModuleType
+// clears subtype, channels and the rest, so the type alone would come back as a default module). Radio-written, under /UE
+// like LINK.TXT; the model itself changes only through EdgeTX's own setModuleType + storageDirty path, as the External
+// RF menu does. Decisions: uebay::bayRfOnEnter / bayRfOnLeave (host-tested). Main (menus/UI) task.
+namespace {
+struct UeBayRfCopy {
+  char magic[4];
+  uint8_t ver;
+  uint16_t size;
+  char name[LEN_MODEL_NAME];
+  ModuleData mod;
+};
+#if defined(COLORLCD) && !defined(UI_COMPANION)
+const bool UE_BAYRF_ASKS = true;    // a colour radio with its menus asks in a dialog
+#else
+const bool UE_BAYRF_ASKS = false;   // companion UI: no menus to ask in, done with a notice
+#endif
+void ueBayRfPath(char* out, size_t n) { char fb[LEN_MODEL_FILENAME + 8] = ""; snprintf(out, n, "/UE/BAYRF/%s.BIN", ueActiveModelFn(fb)); }   // colour: the model file; B&W: modelNN.yml
+// The kept copy for the model now loaded (its file and its name), or false.
+bool ueBayRfRead(UeBayRfCopy& c)
+{
+  char path[64]; ueBayRfPath(path, sizeof(path));
+  FIL f; UINT got = 0;
+  if (f_open(&f, path, FA_OPEN_EXISTING | FA_READ) != FR_OK) return false;
+  bool ok = f_read(&f, &c, sizeof(c), &got) == FR_OK && got == sizeof(c);
+  f_close(&f);
+  return ok && !memcmp(c.magic, "UEBR", 4) && c.ver == 1 && c.size == sizeof(ModuleData) &&
+         !strncmp(c.name, g_model.header.name, LEN_MODEL_NAME);
+}
+}
+// Keep the External RF setup of the model now loaded (before it is set to None). False = not written: change nothing.
+extern "C" bool ueBayRfKeep()
+{
+  if (g_model.moduleData[EXTERNAL_MODULE].type == MODULE_TYPE_NONE) return true;   // nothing to keep
+  UeBayRfCopy c;
+  memcpy(c.magic, "UEBR", 4); c.ver = 1; c.size = sizeof(ModuleData);
+  memcpy(c.name, g_model.header.name, LEN_MODEL_NAME);
+  c.mod = g_model.moduleData[EXTERNAL_MODULE];
+  char path[64]; ueBayRfPath(path, sizeof(path));
+  f_mkdir("/UE"); f_mkdir("/UE/BAYRF");
+  FIL f; UINT w = 0;
+  if (f_open(&f, path, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) return false;
+  f_write(&f, &c, sizeof(c), &w);
+  f_close(&f);
+  if (w != sizeof(c)) { f_unlink(path); return false; }
+  TRACE("UE bay RF: kept External RF type %d (%s)", (int)c.mod.type, path);
+  return true;
+}
+extern "C" void ueBayRfDrop()
+{
+  char path[64]; ueBayRfPath(path, sizeof(path));
+  if (f_unlink(path) == FR_OK) TRACE("UE bay RF: dropped the kept copy (%s)", path);
+}
+extern "C" uint8_t ueBayRfEnterAction()
+{
+  return uebay::bayRfOnEnter(g_model.moduleData[EXTERNAL_MODULE].type != MODULE_TYPE_NONE, ueModelMayBeLive(), !UE_BAYRF_ASKS);
+}
+extern "C" uint8_t ueBayRfLeaveAction()
+{
+  UeBayRfCopy c;
+  return uebay::bayRfOnLeave(ueBayRfRead(c), g_model.moduleData[EXTERNAL_MODULE].type == MODULE_TYPE_NONE,
+                             ueModelMayBeLive(), !UE_BAYRF_ASKS);
+}
+// External RF to None for the bay link: re-checked here (the dialog may have been open a while), kept first.
+extern "C" bool ueBayRfOff()
+{
+  if (g_model.moduleData[EXTERNAL_MODULE].type == MODULE_TYPE_NONE) return true;
+  if (ueModelMayBeLive() || !ueBayRfKeep()) return false;
+  setModuleType(EXTERNAL_MODULE, MODULE_TYPE_NONE);
+  storageDirty(EE_MODEL);
+  TRACE("UE bay RF: External RF set to None for the bay link");
+  return true;
+}
+// Put the kept External RF setup back (leaving BLE bay): only onto External RF None and while the model isn't live.
+extern "C" bool ueBayRfRestore()
+{
+  UeBayRfCopy c;
+  if (!ueBayRfRead(c) || g_model.moduleData[EXTERNAL_MODULE].type != MODULE_TYPE_NONE || ueModelMayBeLive()) return false;
+  g_model.moduleData[EXTERNAL_MODULE] = c.mod;
+  storageDirty(EE_MODEL);
+  ueBayRfDrop();
+  TRACE("UE bay RF: External RF type %d put back", (int)c.mod.type);
+  return true;
+}
+
 // true = ask the pilot first: the bay carries the link now and the model at path takes it. external = why (else the
 // internal XJT on S.Port).
 extern "C" bool ueBayModelAsk(const char* path, bool* external)
@@ -4435,8 +4710,8 @@ extern "C" void ueFastSticksTick()
   if (now - s_fastStickAtMs + 3 < every) return;   // 3 ms slack: the 10 ms wake-ups jitter by a tick or two
   uint8_t sp[1 + MAX_STICKS * 4]; size_t so = 1;
   for (uint16_t i = 0; i < MAX_STICKS; ++i) {
-    uint16_t mixsrc = (uint16_t)(MIXSRC_FIRST_STICK + i);
-    int32_t v = getValue((mixsrc_t)mixsrc);
+    uint16_t mixsrc = (uint16_t)(UE3X_WSRC_FIRST_STICK + i);   // ue3x-arena
+    int32_t v = getValue(ue3xSrcFromWire(mixsrc));   // ue3x-arena
     if (v >  32767) v =  32767; if (v < -32768) v = -32768;
     sp[so++] = mixsrc & 0xFF; sp[so++] = (mixsrc >> 8) & 0xFF; sp[so++] = v & 0xFF; sp[so++] = (v >> 8) & 0xFF;
   }
@@ -4470,6 +4745,8 @@ extern "C" void ultraedgeCompanionTick()
     s_subTelemRaw.active = false; telemQueueSet(false);   // release the telemetry-queue registration
     s_subSources.active = false; s_subModState.active = false;
     if (s_pushActive) ueModelPushDiscard();   // Phase 3: abandon any in-flight model push, keep original
+    if (s_bulkActive) { f_close(&s_bulkFile); s_bulkActive = false; }   // ue3x-sec (S-20)
+    ueCalAbort();                             // ue3x-sec (S-06)
     s_uxOwner = false; s_sfHead = s_sfTail = 0;   // B4b: relinquish UX ownership on link down (radio resumes UX)
     ueStopAppModActions();                       // s44 (HF-2): no range check (reduced power) or bind left running
     s_link.onTransportDown();
@@ -4485,6 +4762,7 @@ extern "C" void ultraedgeCompanionTick()
     s_dec.setCallback(onFrame, nullptr);
     s_link.onTransportUp();          // DETACHED -> HANDSHAKING (passive: awaiting HELLO)
     s_keysAccepted = 0;
+    alertsSetRemoteAckPolicy(ueAlertRemotePolicy);   // ue3x-alerts (E6): who may acknowledge from the link
     s_inited = true;
   }
   UE_CRUMB(11);   // decoder/link initialised
@@ -4503,12 +4781,13 @@ extern "C" void ultraedgeCompanionTick()
   UE_CRUMB(12);   // serial RX callback captured + swapped
 
   s_nowMs += 10;
+  s_tickFrames = 0; s_tickSdDone = false;   // ue3x-sec (S-19): at most MAX_FRAMES_PER_TICK frames and one card request per tick
 
 #if defined(UE_AUXLINK)
   ueAuxDrainRx(getSelectedUsbMode() == USB_SERIAL_MODE && usbStarted());
 #else
   // Drain the ISR ring into the decoder.
-  while (s_rxTail != s_rxHead) {
+  while (s_rxTail != s_rxHead && ueDrainMore()) {   // ue3x-sec (S-19): the rest waits in the ring
     uint8_t b = s_rx[s_rxTail];
     s_rxTail = (uint16_t)((s_rxTail + 1) % RX_RING);
     s_dec.feed(&b, 1);
@@ -4519,6 +4798,10 @@ extern "C" void ultraedgeCompanionTick()
 
   // Link heartbeat/timeout bookkeeping.
   s_link.tick(s_nowMs);
+  // ue3x-sec (S-08): the radio's sounds are muted for a UX owner only while that peer is attached. An app that went
+  // away with the cable still in left the radio silent: alarms, telemetry lost, battery. [ue3x-sec]
+  if (s_uxOwner && !s_link.companionInputAllowed()) s_uxOwner = false;   // ue3x-sec
+  uePushIdleTick();   // ue3x-sec (S-20)
 
   // NEGOTIATION GATE (docs/29): stay completely silent on TX until a host has opted in with
   // a HELLO (which onFrame() detects and sets s_companionActive). Before that, plain Serial
@@ -4530,6 +4813,7 @@ extern "C" void ultraedgeCompanionTick()
 
   ueCalTick();   // Set 4: drive EdgeTX calibration + stream live analog while a cal session is active
   ueModelChangeTick();   // s50 (ADR-0053): MSG_MODEL_CHANGED when the active model changes, whoever changed it
+  ueAlertsTick();        // ue3x-alerts: MSG_ALERTS, the radio's alert table
 
   uint8_t f[MAX_FRAME_WIRE]; size_t n;
 
@@ -4730,14 +5014,14 @@ extern "C" void ultraedgeCompanionTick()
       static uint8_t sp[1 + (MAX_STICKS + MAX_POTS + MAX_SWITCHES) * 4];
       size_t so = 1; uint16_t scnt = 0;
       auto emitSrc = [&](uint16_t mixsrc) {
-        int32_t v = getValue((mixsrc_t)mixsrc);
+        int32_t v = getValue(ue3xSrcFromWire(mixsrc));   // ue3x-arena
         if (v >  32767) v =  32767; if (v < -32768) v = -32768;
         sp[so++] = mixsrc & 0xFF; sp[so++] = (mixsrc >> 8) & 0xFF;
         sp[so++] = v & 0xFF; sp[so++] = (v >> 8) & 0xFF; scnt++;
       };
-      for (uint16_t i = 0; i < MAX_STICKS;   ++i) emitSrc((uint16_t)(MIXSRC_FIRST_STICK + i));
-      for (uint16_t i = 0; i < MAX_POTS;     ++i) emitSrc((uint16_t)(MIXSRC_FIRST_POT + i));
-      for (uint16_t i = 0; i < MAX_SWITCHES; ++i) emitSrc((uint16_t)(MIXSRC_FIRST_SWITCH + i));
+      for (uint16_t i = 0; i < MAX_STICKS;   ++i) emitSrc((uint16_t)(UE3X_WSRC_FIRST_STICK + i));   // ue3x-arena
+      for (uint16_t i = 0; i < MAX_POTS;     ++i) emitSrc((uint16_t)(UE3X_WSRC_FIRST_POT + i));   // ue3x-arena
+      for (uint16_t i = 0; i < MAX_SWITCHES; ++i) emitSrc((uint16_t)(UE3X_WSRC_FIRST_SWITCH + i));   // ue3x-arena
       if (scnt) { sp[0] = (uint8_t)scnt; n = encodeFrame(MSG_SOURCES, s_seq++, sp, (uint16_t)so, f, sizeof(f)); emitClass2(f, n); }
     }
   }
@@ -4822,10 +5106,12 @@ extern "C" void ultraedgeCompanionTick()
       uint32_t room = UE_TXFREE(); if (room > s_class2Budget) room = s_class2Budget;
       uint32_t fit = room > 31 + 64 ? (room - 31) / 2 : 0;
       uint16_t want = fit < BULK_CHUNK ? (uint16_t)fit : BULK_CHUNK;
-      if (want < 32 && s_bulkTotal - s_bulkOffset > want) break;   // too little room this tick
-      if (want == 0) break;
+      uint32_t left = s_bulkEnd > s_bulkOffset ? s_bulkEnd - s_bulkOffset : 0;   // s77: a range ends before EOF
+      if (want > left) want = (uint16_t)left;
+      if (want < 32 && left > want) break;   // too little room this tick
+      if (want == 0 && left) break;
       uint8_t chunk[BULK_CHUNK]; UINT br = 0;
-      FRESULT r = f_read(&s_bulkFile, chunk, want, &br);
+      FRESULT r = want ? f_read(&s_bulkFile, chunk, want, &br) : FR_OK;   // an empty range ends at once
       if (r != FR_OK) {
         uint8_t ab[3] = { (uint8_t)(s_bulkXferId & 0xFF), (uint8_t)(s_bulkXferId >> 8), 2 /*read error*/ };
         emitMsg(MSG_BULK_ABORT, ab, sizeof(ab)); f_close(&s_bulkFile); s_bulkActive = false; break;
@@ -4843,7 +5129,7 @@ extern "C" void ultraedgeCompanionTick()
         s_class2Budget -= (uint16_t)(n < s_class2Budget ? n : s_class2Budget);
         s_bulkOffset += br; bulkSent += (uint16_t)br;
       }
-      if (br < want || s_bulkOffset >= s_bulkTotal) {
+      if (br < want || s_bulkOffset >= s_bulkEnd) {
         // EOF → BULK_END {u16 xfer_id, u8 status, u16 crc16}  (the one checksum, CRC16-CCITT)
         uint16_t fin = s_bulkCrc;
         uint8_t p[2 + 1 + 2]; size_t o = 0;

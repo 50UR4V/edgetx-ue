@@ -21,7 +21,35 @@
 
 #include "hal/abnormal_reboot.h"
 
+// The simulator has no reset; a test sets what the firmware finds when it
+// boots (simuSetRebootState)
+static uint32_t _reboot_cause = ARC_None;
+static bool _checks_hold = false;
+
+void simuSetRebootState(uint32_t cause, bool checksHold)
+{
+  _reboot_cause = cause;
+  _checks_hold = checksHold;
+}
+
 uint32_t abnormalRebootGetCause()
 {
-  return ARC_None;
+  return _reboot_cause;
+}
+
+void abnormalRebootSetChecksHold(bool held)
+{
+  _checks_hold = held;
+}
+
+bool abnormalRebootTakeChecksHold()
+{
+  bool held = _checks_hold;
+  _checks_hold = false;
+  return held;
+}
+
+bool simuChecksHoldRecorded()
+{
+  return _checks_hold;
 }

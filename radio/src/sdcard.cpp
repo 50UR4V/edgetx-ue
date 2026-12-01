@@ -460,7 +460,12 @@ uint32_t sdGetFreeKB()
   return sdGetFreeSectors() * (1024 / BLOCK_SIZE);
 }
 
-bool sdIsFull() { return sdGetFreeKB() < SDCARD_MIN_FREE_SPACE_MB * 1024; }
+// A card that is not mounted is not a full card: f_getfree() fails on it and
+// reports nothing free
+bool sdIsFull()
+{
+  return sdMounted() && sdGetFreeKB() < SDCARD_MIN_FREE_SPACE_MB * 1024;
+}
 
 #else  // #if !defined(SIMU) || defined(SIMU_DISKIO)
 
