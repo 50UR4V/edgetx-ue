@@ -124,6 +124,15 @@ inline bool cfgRefusedWhileLive(uint16_t id, uint8_t numModules)
   return false;
 }
 
+// S-02 amendment (owner 2026-12-01): Bind and Range test from the app work while a receiver is linked, as on the radio:
+// a range check needs the receiver linked, and companion builds have no on-radio module page. Refused only while a module
+// is already binding or range-checking (one at a time). Stop always works.
+//   act: 0 stop, 1 bind, 2 range
+inline bool modActionRefused(uint8_t act, bool moduleInBindOrRange)
+{
+  return act != 0 && moduleInBindOrRange;
+}
+
 // S-22: a module sends `count` channels from `start` (0-based): they must all exist.
 inline bool channelRangeOk(unsigned start, unsigned count, unsigned maxChannels)
 {

@@ -458,6 +458,18 @@ TEST(Ue3xSec, beforeHelloOnlyHelloAndHarmlessReads)
   EXPECT_TRUE(ue3xsec::uidMayLeave(true));
 }
 
+TEST(Ue3xSec, bindAndRangeWhileLinked)
+{
+  // owner 2026-12-01: bind and range check from the app work while a receiver is linked (a range check needs it);
+  // refused only while a module already binds or range-checks; stop always works
+  EXPECT_FALSE(ue3xsec::modActionRefused(1, false));
+  EXPECT_FALSE(ue3xsec::modActionRefused(2, false));
+  EXPECT_TRUE(ue3xsec::modActionRefused(1, true));
+  EXPECT_TRUE(ue3xsec::modActionRefused(2, true));
+  EXPECT_FALSE(ue3xsec::modActionRefused(0, true));
+  EXPECT_FALSE(ue3xsec::modActionRefused(0, false));
+}
+
 TEST(Ue3xSec, liveModelAndTheDangerousFew)
 {
   using namespace ultraedge;

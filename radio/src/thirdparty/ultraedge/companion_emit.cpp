@@ -282,12 +282,15 @@ using namespace ultraedge;
 // ue3x-sec (S-02): may a receiver be listening to this radio right now? Telemetry is coming in, or a module is binding
 // or range-checking (owner 2026-11-21: not the stick position). While this is true the "dangerous few" requests are [ue3x-sec]
 // refused with NACK_UNSAFE (ue3xsec::cfgRefusedWhileLive and the message handlers below). The one place that decides it.
+static bool ueModuleBindOrRange()   // ue3x-sec: a module is binding or range-checking right now
+{   // ue3x-sec
+  for (uint8_t mod = 0; mod < NUM_MODULES; mod++)   // ue3x-sec
+    if (moduleState[mod].mode == MODULE_MODE_BIND || moduleState[mod].mode == MODULE_MODE_RANGECHECK) return true;   // ue3x-sec
+  return false;   // ue3x-sec
+}   // ue3x-sec
 static bool ueModelMayBeLive()   // ue3x-sec
 {   // ue3x-sec
-  bool bindOrRange = false;   // ue3x-sec
-  for (uint8_t mod = 0; mod < NUM_MODULES; mod++)   // ue3x-sec
-    if (moduleState[mod].mode == MODULE_MODE_BIND || moduleState[mod].mode == MODULE_MODE_RANGECHECK) bindOrRange = true;   // ue3x-sec
-  return ue3xsec::modelMayBeLive(TELEMETRY_STREAMING(), bindOrRange);   // ue3x-sec
+  return ue3xsec::modelMayBeLive(TELEMETRY_STREAMING(), ueModuleBindOrRange());   // ue3x-sec
 }   // ue3x-sec
 
 // ---- Config field registry --------------------------------------------------
@@ -3298,7 +3301,7 @@ static void onFrame(const Message& m, void*)
     else {
       uint8_t mod = m.payload[0], act = m.payload[1];
       if (act > 2) reason = NACK_OUT_OF_RANGE;                                      // ue3x-sec: 0 stop, 1 bind, 2 range
-      else if (act != 0 && ueModelMayBeLive()) reason = NACK_UNSAFE;                // ue3x-sec (S-02): no bind or range check on a live model; stop always works
+      else if (ue3xsec::modActionRefused(act, ueModuleBindOrRange())) reason = NACK_UNSAFE;   // ue3x-sec (S-02, 2026-12-01): bind/range work while linked; not while one already runs; stop always works
       else if (act == 1 && !isModuleBindRangeAvailable(mod)) reason = NACK_UNSUPPORTED;   // ue3x-sec
       else if (act == 2 && !isModuleRangeAvailable(mod)) reason = NACK_UNSUPPORTED;
       else {
