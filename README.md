@@ -59,3 +59,5 @@ EdgeTX is licensed **GPL-2.0-only**. This fork is a derivative work under the sa
 `SPDX-License-Identifier: GPL-2.0-only`. The shared protocol codec (`protocol.h`/`protocol.cpp`) is MIT, which is
 GPL-2.0 compatible. The complete corresponding source is in this repository; each release names its source tag. The
 UltraEdge app is proprietary and separate from this firmware. See [`LICENSE`](LICENSE).
+
+FrSky, RadioMaster, ExpressLRS and other product names are trademarks of their respective owners.
