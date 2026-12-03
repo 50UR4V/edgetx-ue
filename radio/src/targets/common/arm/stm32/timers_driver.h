@@ -36,3 +36,8 @@ uint32_t timersGetUsTick();
 // declared "weak", to be implemented by application
 void per5ms();
 void per10ms();
+
+// Called every 10 ms from the 1 kHz timer interrupt: advances the firmware
+// time base (g_tmr10ms). Keep it to that; everything else belongs in
+// per10ms(), which runs in the timer task.
+void per10msIsr();

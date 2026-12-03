@@ -25,7 +25,7 @@
 #include "hal/module_port.h"
 #include "mixer_scheduler.h"
 
-#include "edgetx.h"
+#include "edgetx_core.h"
 
 #include "telemetry/mlink.h"
 

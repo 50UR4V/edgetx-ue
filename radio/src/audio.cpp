@@ -43,6 +43,16 @@ extern "C" void ultraedgeQueueAudioFile(const char* filename, uint8_t flags, uin
 extern "C" void ultraedgeQueueAudioTone(uint16_t freq, uint16_t len, uint16_t pause,
                                         uint8_t flags, int8_t freqIncr);
 extern "C" void ultraedgeQueueAudioStop(uint8_t kind, uint8_t id);
+#include "thirdparty/ultraedge/compat/ue3x_alerts.h"   // ue3x-alerts (E4): warning sounds on the radio too
+static bool ueWarningSound(unsigned index)   // ue3x-alerts
+{
+  return ue3xalerts::soundOnRadioToo(index, AU_THROTTLE_ALERT, AU_SWITCH_ALERT, AU_BAD_RADIODATA, AU_RSSI_RED,
+                                     AU_RAS_RED, AU_TELEMETRY_LOST, AU_SENSOR_LOST, AU_SERVO_KO, AU_RX_OVERLOAD,
+                                     AU_MODEL_STILL_POWERED, AU_ERROR);
+}
+#define UE_RADIO_TOO(index) (ueWarningSound(index) ? ue3xalerts::PLAY_RADIO_TOO : 0)   // ue3x-alerts
+#else
+#define UE_RADIO_TOO(index) 0
 #endif
 
 // Only first quadrant values - other quadrants calulated taking advantage of symmetry in sine wave.
@@ -214,7 +224,11 @@ const char * const audioFilenames[] = {
   "mixwarn3",
   "timovr1",
   "timovr2",
-  "timovr3"
+  "timovr3",
+#if defined(VOICE_CONTROL_SENSOR)
+  "helloradio",
+  "okay",
+#endif
 };
 
 constexpr unsigned int MAX_SWITCH_POSITIONS =
@@ -759,7 +773,12 @@ void AudioQueue::playTone(uint16_t freq, uint16_t len, uint16_t pause, uint8_t f
 {
 #if defined(USB_COMPANION)
   // P2: while the app owns the UX plane, beeps play on the phone, not the radio speaker.
-  if (ultraedgeUxOwnerPresent()) { ultraedgeQueueAudioTone(freq, len, pause, flags, freqIncr); return; }
+  // ue3x-alerts (E4): a warning-level alarm also plays here
+  if (ultraedgeUxOwnerPresent()) {
+    ultraedgeQueueAudioTone(freq, len, pause, flags & ~ue3xalerts::PLAY_RADIO_TOO, freqIncr);
+    if (!(flags & ue3xalerts::PLAY_RADIO_TOO)) return;
+  }
+  flags &= ~ue3xalerts::PLAY_RADIO_TOO;
 #endif
   _audio_lock();
 
@@ -795,7 +814,12 @@ void AudioQueue::playFile(const char * filename, uint8_t flags, uint8_t id, int8
   // here with a fully-resolved path. Divert to the phone (which mirrors the SOUNDS tree) and return,
   // so the app plays exactly what the radio would, in order, with no name-guessing. Tap sits above
   // the radio-SD checks on purpose: the phone has the file even if the radio's own SD isn't mounted.
-  if (filename && ultraedgeUxOwnerPresent()) { ultraedgeQueueAudioFile(filename, flags, id); return; }
+  // ue3x-alerts (E4): a warning-level alarm also plays here
+  if (filename && ultraedgeUxOwnerPresent()) {
+    ultraedgeQueueAudioFile(filename, flags & ~ue3xalerts::PLAY_RADIO_TOO, id);
+    if (!(flags & ue3xalerts::PLAY_RADIO_TOO)) return;
+  }
+  flags &= ~ue3xalerts::PLAY_RADIO_TOO;
 #endif
   if (!sdMounted())
     return;
@@ -979,7 +1003,7 @@ void audioEvent(unsigned int index)
     char filename[AUDIO_FILENAME_MAXLEN + 1];
     if (index < AU_SPECIAL_SOUND_FIRST && isAudioFileReferenced(index, filename)) {
       audioQueue.stopPlay(ID_PLAY_PROMPT_BASE + index);
-      audioQueue.playFile(filename, 0, ID_PLAY_PROMPT_BASE + index);
+      audioQueue.playFile(filename, UE_RADIO_TOO(index), ID_PLAY_PROMPT_BASE + index);
       return;
     }
     switch (index) {
@@ -993,7 +1017,7 @@ void audioEvent(unsigned int index)
       case AU_THROTTLE_ALERT:
       case AU_SWITCH_ALERT:
       case AU_ERROR:
-        audioQueue.playTone(BEEP_DEFAULT_FREQ, 200, 20, PLAY_NOW);
+        audioQueue.playTone(BEEP_DEFAULT_FREQ, 200, 20, PLAY_NOW | UE_RADIO_TOO(index));
         break;
       case AU_TRIM_MIDDLE:
         audioQueue.playTone(120*16, 80, 20, PLAY_NOW);
@@ -1056,10 +1080,10 @@ void audioEvent(unsigned int index)
         audioQueue.playTone(BEEP_DEFAULT_FREQ + 1500, 800, 20, PLAY_NOW);
         break;
       case AU_RSSI_RED:
-        audioQueue.playTone(BEEP_DEFAULT_FREQ + 1800, 800, 20, PLAY_REPEAT(1) | PLAY_NOW);
+        audioQueue.playTone(BEEP_DEFAULT_FREQ + 1800, 800, 20, PLAY_REPEAT(1) | PLAY_NOW | UE_RADIO_TOO(index));
         break;
       case AU_RAS_RED:
-        audioQueue.playTone(450, 160, 40, PLAY_REPEAT(2), 1);
+        audioQueue.playTone(450, 160, 40, PLAY_REPEAT(2) | UE_RADIO_TOO(index), 1);
         break;
       case AU_SPECIAL_SOUND_BEEP1:
         audioQueue.playTone(BEEP_DEFAULT_FREQ, 60, 20);

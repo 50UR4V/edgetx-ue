@@ -140,10 +140,6 @@ if(PREFER_SDIO)
   endif()
 endif()
 
-if(INTERNAL_GPS)
-  add_definitions(-DGPS_USART_BAUDRATE=${INTERNAL_GPS_BAUDRATE})
-endif()
-
 if(USE_RTC_CLOCK)
   message("-- RTC Clock enabled")
   add_definitions(-DRTCLOCK)
@@ -214,8 +210,8 @@ if(PCBREV STREQUAL NB4P)
   target_sources(board_bl PUBLIC
     boards/generic_stm32/analog_inputs.cpp
   )
-  # UltraEdge s39: analog_inputs.cpp includes the generated stm32_adc_inputs.inc; without this dependency the
-  # bootloader library can compile before the generator runs ("stm32_adc_inputs.inc: No such file").
+  # analog_inputs.cpp includes the generated stm32_adc_inputs.inc: make the
+  # bootloader library wait for the generator
   add_dependencies(board_bl stm32_adc_inputs hal_adc_inputs)
 endif()
 

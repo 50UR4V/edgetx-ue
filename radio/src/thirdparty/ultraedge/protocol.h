@@ -123,7 +123,9 @@ enum MsgType : uint8_t {
                           //   like the radio's Telemetry menu. ATTACHED-gated. (Bug-1, s11)
   MSG_SD_LIST      = 0x45, // phone->radio: {u8 pathLen, path} list a directory (e.g. /LOGS)   (FL-1, s12)
   MSG_SD_LIST_RESP = 0x46, // radio->phone: {u8 count, [u32 size, u8 nameLen, name]}            (FL-1, s12)
-  MSG_SD_PULL      = 0x47, // phone->radio: {u8 pathLen, path} stream that SD file via BULK(kind=LOG) (FL-1)
+  MSG_SD_PULL      = 0x47, // phone->radio: {u8 pathLen, path, [u32 offset, u32 len]} stream that SD file (or only that
+                          //   range, len 0 = to the end: s77, ADR-0069) via BULK(kind=LOG); a ranged BULK_BEGIN ends with
+                          //   {u32 start, u32 count} and BULK_END's CRC covers the range (FL-1)
   MSG_SD_LIST_NEWEST      = 0x48, // phone->radio: {u8 pathLen, path, u8 max, u32 beforeTs, u8 nl, beforeName} (ADR-0031, s24)
   MSG_SD_LIST_NEWEST_RESP = 0x49, // radio->phone: {u8 count, u8 flags(b0=more), [u32 size, u32 ts, u8 nl, name]}
   MSG_GET_RADIO_INFO      = 0x4A, // phone->radio: {} request this radio's identity + SF catalog (ADR-0033, s30)
@@ -144,6 +146,10 @@ enum MsgType : uint8_t {
   MSG_GET_HW       = 0x5B, // phone->radio: {} request the switch and analog list
   MSG_HW           = 0x5C, // radio->phone: {u8 reqSeq, u16 firstMultiposSwsrc, u8 nSw, [u8 idx, u8 type(SwitchConfig), u8 nl, name],
                            //   u8 nAn, [u8 kind(0 stick, 1 flex), u8 idx, u8 type(FlexAnalogConfig; 0xFF for sticks), u8 nl, label]}
+  // ue3x-alerts (see the UltraEdge 3.x notes): the radio's alert table as state, and the
+  // acknowledge of one alert by id and generation. (see the UltraEdge 3.x notes) holds the layout.   // ue3x-alerts
+  MSG_ALERTS       = 0x5D, // radio->phone: {u16 seq, u8 count, [u8 id, u8 level, u8 flags, u8 gen, u32 p0, u16 p1]}   // ue3x-alerts
+  MSG_ALERT_ACK    = 0x5E, // phone->radio: {u8 id, u8 gen, u8 flags(b0 confirmed)} -> ACK / NACK. GATED   // ue3x-alerts
   MSG_MODEL_CHANGED = 0x55, // s50 (ADR-0053) radio->phone: {u8 nameLen, filename} the active model changed (radio menu, Lua, app select/new)
   MSG_RADIO_INFO          = 0x4B, // radio->phone: {u8 ver=2, u8 uidLen, uid[], u8 n, [u8 func, u8 nl, yamlName], v2: u8 nf, [u8 len, str] (fw, ueVer, ueGit, ueDate, edgetxVer, edgetxGit; s38)}
   MSG_TELECAT     = 0x3D, // radio->phone. V2: {u8 count, [u16 id, u8 value_kind, u8 unit, u8 prec,
@@ -567,6 +573,8 @@ enum NackReason : uint8_t {
                           //   folder root, "..", or the flight log being recorded)
   NACK_SD_NOT_EMPTY = 15, // s54: the folder still has files in it
   NACK_AUX_IN_USE = 16,   // s59: AUX1 is set to another mode (trainer, telemetry, …); the app never overwrites it
+  NACK_STALE      = 17,   // ue3x-alerts: MSG_ALERT_ACK names an alert that is no longer showing (passed, other generation)
+  NACK_CONFIRM    = 18,   // ue3x-alerts: a throttle or switch check needs the confirmed acknowledge (hold-to-confirm)
 };
 
 // s68 (ADR-0066): MSG_TRIM_OP ops. Each runs the code path of the radio's own menu item, in the menus task (the same task
@@ -612,6 +620,7 @@ enum Caps : uint32_t {
   CAP_TRIMS        = 1u << 21, // s68 (ADR-0066): CAPS CAP_N_TRIM = this radio's trim count (keysGetMaxTrims), an app save of the
                                //   active model keeps the radio's live trim and GVar values, MSG_TRIM_OP is answered
   // bit 22: RETIRED, never reuse (s69 draft CAP_ARM_SWITCH, 2026-11-14, never shipped)
+  CAP_ALERTS       = 1u << 23, // ue3x-alerts: MSG_ALERTS (the radio's alert table) and MSG_ALERT_ACK
   CAP_SD_FILES     = 1u << 14, // s54 (ADR-0059): MSG_SD_DIR / SD_DELETE / SD_MKDIR + MODEL_PUSH kind BULK_SD_FILE
 };
 

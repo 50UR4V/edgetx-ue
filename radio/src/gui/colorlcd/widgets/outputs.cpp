@@ -88,14 +88,14 @@ class ChannelValue : public Window
       formatNumberAsString(s, 16, channel + 1, LEADING0, 2, "", " ");
       strAppend(s + 3, g_model.limitData[channel].name, LEN_CHANNEL_NAME);
     } else {
-      getSourceString(s, MIXSRC_FIRST_CH + channel);
+      getSourceString(s, SourceRef_(SOURCE_TYPE_CHANNEL, (uint16_t)channel));
     }
     lv_label_set_text(chanLabel, s);
   }
 
   void refresh()
   {
-    if (!loaded || _deleted) return;
+    if (!loaded || deleted()) return;
 
     int16_t value = channelOutputs[channel];
 

@@ -64,7 +64,7 @@ class GaugeWidget : public Widget
   {
     auto widgetData = getPersistentData();
 
-    mixsrc_t index = widgetData->options[0].value.unsignedValue;
+    SourceRef index = SourceRef::fromUint32(widgetData->options[0].value.unsignedValue);
     int32_t min = widgetData->options[1].value.signedValue;
     int32_t max = widgetData->options[2].value.signedValue;
 
@@ -82,12 +82,13 @@ class GaugeWidget : public Widget
 
   void update() override
   {
-    if (!loaded || _deleted) return;
+    if (!loaded || deleted()) return;
 
     auto widgetData = getPersistentData();
 
-    mixsrc_t index = widgetData->options[0].value.unsignedValue;
-    sourceText->setText(getSourceString(index));
+    uint32_t raw = widgetData->options[0].value.unsignedValue;
+    SourceRef ref = SourceRef::fromUint32(raw);
+    sourceText->setText(getSourceString(ref));
 
     if (width() < ALIGN_MAX_W)
       lv_obj_add_state(valueText->getLvObj(), LV_STATE_USER_1);
@@ -107,7 +108,7 @@ class GaugeWidget : public Widget
 
   void foreground() override
   {
-    if (!loaded || _deleted) return;
+    if (!loaded || deleted()) return;
 
     auto newValue = getGuageValue();
     if (lastValue != newValue) {

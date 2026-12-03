@@ -19,7 +19,11 @@
  * GNU General Public License for more details.
  */
 
+#include <stdarg.h>
+
 #include "edgetx.h"
+#include "notices.h"
+#include "alerts.h"
 
 const char * warningText = nullptr;
 const char * warningInfoText;
@@ -278,10 +282,56 @@ void POPUP_WARNING(const char * message, const char * info)
   popupFunc = runPopupWarning;
 }
 
-bool POPUP_WARNING_ON_UI_TASK(const char * message, const char * info)
+// Show the notices of the alert table (alerts.h), the most urgent first, one
+// at a time once the screen is free of popups. Dismissing the popup
+// acknowledges the notice; a notice acknowledged elsewhere (a companion
+// link) closes its popup.
+void presentNotices()
 {
-  POPUP_WARNING(message, info);
-  return true;
+  static AlertId shownId = ALERT_NONE;
+  static uint8_t shownGen = 0;
+  static const char* shownText = nullptr;
+
+  if (shownId != ALERT_NONE) {
+    const AlertEntry* entry = nullptr;
+    const AlertTable& table = alertsTable();
+    for (uint8_t i = 0; i < table.count; i++) {
+      const AlertEntry& e = table.entries[i];
+      if (e.id == shownId && e.gen == shownGen &&
+          !(e.flags & (ALERT_F_CHECK | ALERT_F_CONDITION)))
+        entry = &e;
+    }
+    if (warningText != shownText) {
+      // dismissed on the radio
+      if (entry) alertAck(shownId, shownGen, ALERT_ACK_LOCAL);
+      shownId = ALERT_NONE;
+    } else if (!entry) {
+      // acknowledged elsewhere
+      warningText = nullptr;
+      popupFunc = nullptr;
+      shownId = ALERT_NONE;
+    } else {
+      return;
+    }
+  }
+
+  if (warningText || popupMenuItemsCount > 0) return;
+
+  const AlertTable& table = alertsTable();
+  for (uint8_t i = 0; i < table.count; i++) {
+    const AlertEntry& e = table.entries[i];
+    if (e.flags & (ALERT_F_CHECK | ALERT_F_CONDITION)) continue;
+    const char* title = e.text ? e.text : alertTitle(e.id);
+    if (e.level == NOTICE_ADVISORY) {
+      POPUP_INFORMATION(title);
+    } else {
+      POPUP_WARNING(title, e.info ? e.info : alertMessage(e.id));
+    }
+    shownId = e.id;
+    shownGen = e.gen;
+    shownText = title;
+    return;
+  }
 }
 
 void SET_WARNING_INFO(const char * info, uint8_t length, uint8_t flags)

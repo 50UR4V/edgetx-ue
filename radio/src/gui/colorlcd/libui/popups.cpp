@@ -24,6 +24,8 @@
 #include "dialog.h"
 #include "edgetx.h"
 #include "etx_lv_theme.h"
+#include "notices.h"
+#include "alerts.h"
 #include "hal/watchdog_driver.h"
 #include "lvgl/src/hal/lv_hal_tick.h"
 #include "mainwindow.h"
@@ -50,31 +52,62 @@ void POPUP_WARNING(const char* message, const char* info)
   _run_popup_dialog("Warning", message, info);
 }
 
-static const char* ui_popup_title = nullptr;
-static const char* ui_popup_msg = nullptr;
-static const char* ui_popup_info = nullptr;
-static bool ui_popup_active = false;
+// Show the notices of the alert table (alerts.h), the most urgent first, one
+// dialog at a time. The dialog does not block the menus task (the system half
+// of the loop, and with it the alert table and any link, keeps running):
+// closing it acknowledges the notice, and a notice acknowledged elsewhere
+// closes its dialog.
+static Window* s_noticeShown = nullptr;
+static AlertId s_noticeId = ALERT_NONE;
+static uint8_t s_noticeGen = 0;
+static bool s_noticeClosed = false;
+static bool s_noticeTearingDown = false;
 
-// Allow UI task to show a popup deferred from another task.
-void show_ui_popup()
+void presentNotices()
 {
-  if (ui_popup_active) {
-    _run_popup_dialog(ui_popup_title, ui_popup_msg, ui_popup_info);
-    ui_popup_active = false;
+  if (s_noticeId != ALERT_NONE) {
+    const AlertEntry* entry = nullptr;
+    const AlertTable& table = alertsTable();
+    for (uint8_t i = 0; i < table.count; i++) {
+      const AlertEntry& e = table.entries[i];
+      if (e.id == s_noticeId && e.gen == s_noticeGen &&
+          !(e.flags & (ALERT_F_CHECK | ALERT_F_CONDITION)))
+        entry = &e;
+    }
+    if (s_noticeClosed) {
+      // closed on the radio
+      if (entry) alertAck(s_noticeId, s_noticeGen, ALERT_ACK_LOCAL);
+      s_noticeId = ALERT_NONE;
+    } else if (!entry) {
+      // acknowledged elsewhere: close it without acknowledging again
+      s_noticeTearingDown = true;
+      if (s_noticeShown) s_noticeShown->closeWindow();
+      s_noticeTearingDown = false;
+      s_noticeShown = nullptr;
+      s_noticeId = ALERT_NONE;
+    } else {
+      return;
+    }
   }
-}
 
-bool POPUP_WARNING_ON_UI_TASK(const char* message, const char* info)
-{
-  // if already in a popup, ignore call
-  if (ui_popup_active) return false;
-
-  ui_popup_title = "Warning";
-  ui_popup_msg = message;
-  ui_popup_info = info;
-  ui_popup_active = true;
-
-  return true;
+  const AlertTable& table = alertsTable();
+  for (uint8_t i = 0; i < table.count; i++) {
+    const AlertEntry& e = table.entries[i];
+    if (e.flags & (ALERT_F_CHECK | ALERT_F_CONDITION)) continue;
+    auto dlg = new MessageDialog(e.level == NOTICE_ADVISORY ? "Message" : "Warning",
+                                 e.text ? e.text : alertTitle(e.id),
+                                 e.info ? e.info : alertMessage(e.id));
+    s_noticeShown = dlg;
+    s_noticeId = e.id;
+    s_noticeGen = e.gen;
+    s_noticeClosed = false;
+    // called before the window is freed: never look at it afterwards
+    dlg->onClosing([]() {
+      s_noticeShown = nullptr;
+      if (!s_noticeTearingDown) s_noticeClosed = true;
+    });
+    return;
+  }
 }
 
 // Bubble popup style
@@ -121,7 +154,7 @@ class BubbleDialog : public Window
              bubble_popup_create),
       startTime(lv_tick_get()), timeout(timeout)
   {
-    setWindowFlag(OPAQUE);
+    setWindowFlag(OPAQUE | IS_BUBBLE_POPUP);
 
     lv_obj_set_parent(lvobj, lv_layer_top());
 
@@ -133,12 +166,10 @@ class BubbleDialog : public Window
     lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
   }
 
-  bool isBubblePopup() override { return true; }
-
   void checkEvents() override
   {
     if (lv_tick_elaps(startTime) >= timeout) {
-      deleteLater();
+      closeWindow();
     }
   }
 

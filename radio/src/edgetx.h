@@ -94,7 +94,11 @@ enum RotaryEncoderMode {
 #include "debug.h"
 
 #include "myeeprom.h"
+#include "hal/led_driver.h"
 #include "curves.h"
+#include "expos.h"
+#include "customfn.h"
+#include "logicalsw.h"
 
 void memswap(void * a, void * b, uint8_t size);
 
@@ -118,7 +122,7 @@ void memswap(void * a, void * b, uint8_t size);
 #define IS_SWITCH_MULTIPOS(x) \
   (SWSRC_FIRST_MULTIPOS_SWITCH <= (x) && (x) <= SWSRC_LAST_MULTIPOS_SWITCH)
 
-#define GET_LOWRES_POT_POSITION(i) (getValue(MIXSRC_FIRST_POT + (i)) >> 4)
+#define GET_LOWRES_POT_POSITION(i) (getValue(SourceRef_(SOURCE_TYPE_POT, (i))) >> 4)
 
 #define SAVE_POT_POSITION(i) \
   g_model.potsWarnPosition[i] = GET_LOWRES_POT_POSITION(i)
@@ -173,12 +177,35 @@ struct CustomFunctionsContext {
 };
 
 #include "strhelpers.h"
+// What the core asks about this radio and the open screen. Declared here as
+// well as in the GUI headers, because the core needs them without a GUI.
+bool isSourceAvailable(const SourceRef& ref);
+SourceRef nthAvailableSource(uint8_t n, SourceTypeMask allowedTypes);
+bool isExternalModuleAvailable(int moduleType);
+bool isInternalModuleAvailable(int moduleType);
+uint8_t getPotType(int index);
+// Non-zero while the calibration screen is open: the mixer then keeps quiet
+// about sticks and pots passing their centre
+extern uint8_t menuCalibrationState;
+
+#if !defined(COLORLCD)
+// Screen geometry and the sizes ReusableBuffer (below) is laid out with
+#include "lcd.h"
+#include "popup_sizes.h"
+#endif
+
+// The GUI layer. Files of the firmware core include "edgetx_core.h" instead
+// and do not get it (docs/development/header-guidelines.md, rule 1).
+#if !defined(EDGETX_CORE_ONLY)
 #if defined(COLORLCD)
 #include "gui_common.h"
 #include "menus.h"
 #include "popups.h"
 #else
 #include "gui.h"
+// not through gui.h on every B&W family, and a GUI=NO build needs its stubs
+#include "popups.h"
+#endif
 #endif
 
 #if !defined(SIMU)
@@ -218,7 +245,12 @@ uint16_t evalChkSum();
 
 void alert(const char * title, const char * msg, uint8_t sound);
 
-#if !defined(GUI)
+#if defined(EDGETX_CORE_ONLY)
+
+  // No ALERT() for the files of the firmware core: an empty one would make a
+  // safety prompt vanish without a trace. Post a notice (notices.h).
+
+#elif !defined(GUI)
 
   #define RAISE_ALERT(...)
   #define ALERT(...)
@@ -239,7 +271,7 @@ inline void RAISE_ALERT(const char *title, const char *msg, const char *info,
 }
 inline void ALERT(const char *title, const char *msg, uint8_t sound)
 {
-  raiseAlert(title, msg, STR_PRESS_ANY_KEY_TO_SKIP, sound);
+  raiseAlert(title, msg, STR_OK, sound);
 }
 
 #else // !COLORLCD && GUI
@@ -284,9 +316,9 @@ void checkTrims();
 extern uint8_t currentBacklightBright;
 void perMain();
 
-getvalue_t getValue(mixsrc_t i, bool* valid = nullptr);
+getvalue_t getValue(const SourceRef& ref, bool* valid = nullptr);
 
-int8_t getMovedSource(uint8_t min);
+SourceRef getMovedSource();
 
 #if defined(FLIGHT_MODES)
   extern uint8_t getFlightMode();
@@ -330,27 +362,28 @@ void flightReset(uint8_t check=true);
   #define RESET_THR_TRACE() s_timeCum16ThrP = s_timeCumThr = 0
 #endif
 
-void checkLowEEPROM();
-void checkThrottleStick();
-void checkSwitches();
-void checkAlarm();
-void checkAll(bool isBootCheck = false);
-
 void getADC();
 
 #include "sbus.h"
 
 void resetBacklightTimeout();
 void checkBacklight();
+#if defined(STATUS_LED_PWM)
+void calcStatusLedBright(const SourceRef& source);
+#endif
+#if defined(STATUS_LED_COLORS)
+void checkStatusLed();
+void statusLedSetPhase(uint8_t phase);
+uint8_t statusLedPhaseColor(uint8_t phase);
+bool statusLedColorAvailable(int color);
+#endif
 
-uint16_t isqrt32(uint32_t n);
+#include "maths.h"
 
 void setDefaultOwnerId();
 void generalDefault();
 void generalDefaultSwitches();
 void generalDefaultUILanguage();
-
-uint32_t hash(const void * ptr, uint32_t size);
 
 #define calc100to256_16Bits(x) calc100to256(x)
 #define calc100toRESX_16Bits(x) calc100toRESX(x)
@@ -389,11 +422,11 @@ inline int calcRESXto100(int x)
 
 int expo(int x, int k);
 
-extern void getMixSrcRange(const int source, int16_t & valMin, int16_t & valMax, LcdFlags * flags = nullptr);
+extern void getMixSrcRange(const SourceRef& source, int16_t & valMin, int16_t & valMax, LcdFlags * flags = nullptr);
 extern bool validateLSV2Range(LogicalSwitchData* cs, int16_t& v2_min, int16_t& v2_max, LcdFlags* lf);
 extern bool validateSFGV(CustomFunctionData* cfn);
 
-void applyExpos(int16_t * anas, uint8_t mode, int16_t ovwrIdx=0, int16_t ovwrValue=0);
+void applyExpos(int16_t * anas, uint8_t mode, const SourceRef& ovwrSrc={}, int16_t ovwrValue=0);
 int16_t applyLimits(uint8_t channel, int32_t value);
 
 void evalInputs(uint8_t mode);
@@ -402,10 +435,13 @@ uint16_t anaIn(uint8_t chan);
 #define FLASH_DURATION 20 /*200ms*/
 
 FlightModeData * flightModeAddress(uint8_t idx);
-ExpoData * expoAddress(uint8_t idx);
+GVarData * gvarDataAddress(uint8_t idx);
+uint16_t getFlightModeCount();
+uint16_t getGVarCount();
 LimitData * limitAddress(uint8_t idx);
-LogicalSwitchData * lswAddress(uint8_t idx);
 USBJoystickChData * usbJChAddress(uint8_t idx);
+CurveHeader * curveHeaderAddress(uint8_t idx);
+CurveHeader * curveHeaderAllocAt(uint8_t idx);
 
 void applyDefaultTemplate();
 void instantTrim();
@@ -451,8 +487,8 @@ inline bool isFunctionActive(uint8_t func)
 {
   return globalFunctionsContext.isFunctionActive(func) || modelFunctionsContext.isFunctionActive(func);
 }
-void evalFunctions(CustomFunctionData * functions, CustomFunctionsContext & functionsContext);
-void evalUIFunctions(CustomFunctionData * functions, CustomFunctionsContext & functionsContext);
+void evalFunctions(CustomFunctionData * functions, uint8_t count, CustomFunctionsContext & functionsContext);
+void evalUIFunctions(CustomFunctionData * functions, uint8_t count, CustomFunctionsContext & functionsContext);
 inline void customFunctionsReset()
 {
   globalFunctionsContext.reset();
@@ -528,6 +564,11 @@ enum AUDIO_SOUNDS {
   AU_TIMER2_ELAPSED,
   AU_TIMER3_ELAPSED,
 
+#if defined(VOICE_CONTROL_SENSOR)
+  AU_HELLORADIO,
+  AU_OKAY,
+#endif
+
   AU_SPECIAL_SOUND_FIRST,
   AU_SPECIAL_SOUND_BEEP1 = AU_SPECIAL_SOUND_FIRST,
   AU_SPECIAL_SOUND_BEEP2,
@@ -576,16 +617,13 @@ constexpr uint8_t OPENTX_START_NO_SPLASH = 0x01;
 constexpr uint8_t OPENTX_START_NO_CALIBRATION = 0x02;
 constexpr uint8_t OPENTX_START_NO_CHECKS = 0x04;
 
-#if STATUS_LEDS
+#if defined(STATUS_LED_COLORS)
+  #define LED_ERROR_BEGIN()            statusLedSetPhase(STATUS_LED_PHASE_ERROR)
+  #define LED_ERROR_END()              statusLedSetPhase(STATUS_LED_PHASE_READY)
+#elif STATUS_LEDS
+  // a single colour: lit on error only
   #define LED_ERROR_BEGIN()            ledRed()
-  // Green "ready to use" if available, unless overridden by user or mfg preference
-#if !defined(POWER_LED_BLUE) && (defined(LED_GREEN_GPIO) || defined(LED_STRIP_GPIO))
-  #define LED_ERROR_END() ledGreen()
-  #define LED_BIND() ledBlue()
-#else
-// Either green is not an option, or blue is preferred "ready to use" color
-  #define LED_ERROR_END()              ledBlue()
-#endif
+  #define LED_ERROR_END()              ledOff()
 #else
   #define LED_ERROR_BEGIN()
   #define LED_ERROR_END()
@@ -775,7 +813,7 @@ extern uint8_t g_vbat100mV;
 
 inline uint8_t GET_TXBATT_BARS(uint8_t barsMax)
 {
-  return limit<int8_t>(0, divRoundClosest(barsMax * (g_vbat100mV - g_eeGeneral.vBatMin - 90), 30 + g_eeGeneral.vBatMax - g_eeGeneral.vBatMin), barsMax);
+  return limit<int>(0, divRoundClosest(barsMax * (g_vbat100mV - g_eeGeneral.vBatMin - 90), 30 + g_eeGeneral.vBatMax - g_eeGeneral.vBatMin), barsMax);
 }
 
 inline bool IS_TXBATT_WARNING()
@@ -881,5 +919,5 @@ extern bool modelTelemetryEnabled();
 int pwrDelayFromYaml(int delay);
 int pwrDelayToYaml(int delay);
 
-void calcBacklightValue(int16_t source);
-void calcVolumeValue(int16_t source);
+void calcBacklightValue(const SourceRef& source);
+void calcVolumeValue(const SourceRef& source);

@@ -21,7 +21,7 @@
  * Dedicate for FlySky NV14 board.
  */
 
-#include "edgetx.h"
+#include "edgetx_core.h"
 
 #include "flysky.h"
 #include "telemetry/flysky_nv14.h"

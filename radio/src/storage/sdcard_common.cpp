@@ -22,6 +22,8 @@
 #include "edgetx.h"
 #include "storage.h"
 #include "sdcard_common.h"
+#include "sdcard_yaml.h"
+#include "notices.h"
 #include "modelslist.h"
 #include "model_init.h"
 
@@ -63,20 +65,20 @@ static void storageEraseAll()
 {
   TRACE("storageEraseAll");
 
+  // g_eeGeneral was zeroed, so restore display defaults
 #if defined(COLORLCD)
   // the theme has not been loaded before
   ThemePersistance::instance()->loadDefaultTheme();
+  g_eeGeneral.blOffBright = 20;
+#elif defined(LCD_CONTRAST_DEFAULT)
+  g_eeGeneral.contrast = LCD_CONTRAST_DEFAULT;
 #endif
 
   // Init backlight mode before entering alert screens
   requiredBacklightBright = BACKLIGHT_FORCED_ON;
 
-#if defined(PCBHORUS)
-  g_eeGeneral.blOffBright = 20;
-#endif
-
   ALERT(STR_STORAGE_WARNING, STR_BAD_RADIO_DATA, AU_BAD_RADIODATA);
-  RAISE_ALERT(STR_STORAGE_WARNING, STR_STORAGE_FORMAT, STR_PRESS_ANY_KEY_TO_SKIP, AU_NONE);
+  ALERT(STR_STORAGE_WARNING, STR_STORAGE_FORMAT, AU_NONE);
 
   storageFormat();
   forceSave();
@@ -114,7 +116,7 @@ void storageCheck(bool immediately)
   if (storageDirtyMsk & EE_LABELS) {
     if (retryLabelsCount < retryLimit) {
       TRACE("SD card write labels");
-      const char * error = modelslist.save();
+      const char * error = modelCellManager.save();
       if (error) {
         TRACE("writeLabels error=%s", error);
         retryLabelsCount += 1;
@@ -137,7 +139,7 @@ void storageCheck(bool immediately)
       TRACE("SD card write model settings");
       const char * error = writeModel();
 #if defined(STORAGE_MODELSLIST)
-      modelslist.updateCurrentModelCell();
+      modelCellManager.updateCurrentModelCell();
 #endif
       if (error) {
         TRACE("writeModel error=%s", error);
@@ -188,12 +190,27 @@ const char* loadModel(const char* filename, bool alarms, const char* filePath)
     // just get some clean memory state in "g_model"
     // so the mixer can run safely
     memset(&g_model, 0, sizeof(g_model));
+    inputNameIndexReset();
+    // whatever was read into the model memory before the error goes too
+    modelArenaInit();
     applyDefaultTemplate();
 
-    storageCheck(true);
+    if (error == _modelTooLargeError) {
+      noticePost(ALERT_STORAGE_ERROR, NOTICE_WARNING, nullptr, error);
+    } else {
+      storageCheck(true);
+    }
   }
 
   postModelLoad(error ? false : alarms);
+
+  if (error == _modelTooLargeError) {
+    // The file is good, only too large for this radio: it is not replaced
+    // by the defaults now in memory (it is as soon as the pilot edits).
+    // Cleared after postModelLoad(): on colour radios it adds the default
+    // top bar widgets to the empty model and marks the model to be written.
+    storageDirtyMsk &= ~EE_MODEL;
+  }
   return error;
 }
 
@@ -206,7 +223,7 @@ void storageReadAll()
 #if defined(STORAGE_MODELSLIST)
   // Wipe models list in case
   // it's being reloaded after USB connection
-  modelslist.clear();
+  modelCellManager.clear();
 #endif
 
   // Some radio defaults overriden by config loading:
@@ -239,13 +256,15 @@ void storageReadAll()
 #if defined(ALL_LANGS)
   uint8_t uiLangIdx = getLanguageId(g_eeGeneral.uiLanguage);
   currentLangStrings = langStrings[uiLangIdx];
+#if defined(GUI)
   extern void setLanguageFont(int n);
   setLanguageFont(uiLangIdx);
+#endif
 #endif
 
 #if defined(STORAGE_MODELSLIST)
   // and reload the list
-  modelslist.load();
+  modelCellManager.load();
 
   // Current model filename is empty...
   // Let's fix it!

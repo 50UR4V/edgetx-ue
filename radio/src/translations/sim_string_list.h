@@ -173,6 +173,7 @@
 #define STR_FLYSKY_PULSE_PROTO currentLangStrings->STR_FLYSKY_PULSE_PROTO
 #define STR_FLYSKY_SERIAL_PROTO currentLangStrings->STR_FLYSKY_SERIAL_PROTO
 #define STR_FONT_SIZES currentLangStrings->STR_FONT_SIZES
+#define STR_GPS_URI_TYPES currentLangStrings->STR_GPS_URI_TYPES
 #define STR_LABELS_MATCH_MODE currentLangStrings->STR_LABELS_MATCH_MODE
 #define STR_LABELS_SELECT_MODE currentLangStrings->STR_LABELS_SELECT_MODE
 #define STR_SORT_ORDERS currentLangStrings->STR_SORT_ORDERS
@@ -282,6 +283,14 @@
 #define STR_SM_VSRCRAW currentLangStrings->STR_SM_VSRCRAW
 #endif
 
+#if defined(V16_CHARGE_UI)
+#define STR_CHARGE_DETECTING currentLangStrings->STR_CHARGE_DETECTING
+#define STR_CHARGE_TOPPING_OFF currentLangStrings->STR_CHARGE_TOPPING_OFF
+#define STR_CHARGE_NOT_CHARGING currentLangStrings->STR_CHARGE_NOT_CHARGING
+#define STR_PRESS_RTN_TO_CLOSE currentLangStrings->STR_PRESS_RTN_TO_CLOSE
+#define STR_PRESS_RTN_TO_POWER_OFF currentLangStrings->STR_PRESS_RTN_TO_POWER_OFF
+#endif
+
 #if defined(FUNCTION_SWITCHES)
 #define STR_FUNCTION_SWITCHES currentLangStrings->STR_FUNCTION_SWITCHES
 #define STR_GROUP_ALWAYS_ON currentLangStrings->STR_GROUP_ALWAYS_ON
@@ -354,8 +363,6 @@
 #define STR_AFHDS3_ACTUAL_POWER currentLangStrings->STR_AFHDS3_ACTUAL_POWER
 #define STR_AFHDS3_ONE_TO_MANY currentLangStrings->STR_AFHDS3_ONE_TO_MANY
 #define STR_AFHDS3_ONE_TO_ONE_TELEMETRY currentLangStrings->STR_AFHDS3_ONE_TO_ONE_TELEMETRY
-#define STR_AFHDS3_POWER_SOURCE currentLangStrings->STR_AFHDS3_POWER_SOURCE
-#define STR_AFHDS3_RX_FREQ currentLangStrings->STR_AFHDS3_RX_FREQ
 #define STR_IBUS2_SENSORS_MODE_ONLY currentLangStrings->STR_IBUS2_SENSORS_MODE_ONLY
 #endif
 
@@ -711,6 +718,8 @@
 #define STR_MODULE_UPGRADE currentLangStrings->STR_MODULE_UPGRADE
 #define STR_MODULE_WAITFORBIND currentLangStrings->STR_MODULE_WAITFORBIND
 #define STR_MODULE currentLangStrings->STR_MODULE
+#define STR_MODULE_SENSOR_VOLTAGE currentLangStrings->STR_MODULE_SENSOR_VOLTAGE
+#define STR_MODULE_SENSOR_CURRENT currentLangStrings->STR_MODULE_SENSOR_CURRENT
 #define STR_MODULES_RX_VERSION currentLangStrings->STR_MODULES_RX_VERSION
 #define STR_MONITOR_CHANNELS currentLangStrings->STR_MONITOR_CHANNELS
 #define STR_MONITOR_MIXER_DESC currentLangStrings->STR_MONITOR_MIXER_DESC
@@ -931,6 +940,8 @@
 #define STR_SPLASHSCREEN currentLangStrings->STR_SPLASHSCREEN
 #define STR_SPORT_UPDATE_POWER_MODE currentLangStrings->STR_SPORT_UPDATE_POWER_MODE
 #define STR_SRC_BATT currentLangStrings->STR_SRC_BATT
+#define STR_SRC_BAT_CURRENT currentLangStrings->STR_SRC_BAT_CURRENT
+#define STR_SRC_BAT_POWER currentLangStrings->STR_SRC_BAT_POWER
 #define STR_SRC_GPS currentLangStrings->STR_SRC_GPS
 #define STR_SRC_LIGHT currentLangStrings->STR_SRC_LIGHT
 #define STR_SRC_TIME currentLangStrings->STR_SRC_TIME
@@ -941,6 +952,11 @@
 #define STR_START currentLangStrings->STR_START
 #define STR_STATISTICS currentLangStrings->STR_STATISTICS
 #define STR_STATUS currentLangStrings->STR_STATUS
+#define STR_STATUS_LED currentLangStrings->STR_STATUS_LED
+#define STR_STATUS_LED_ERROR currentLangStrings->STR_STATUS_LED_ERROR
+#define STR_STATUS_LED_READY currentLangStrings->STR_STATUS_LED_READY
+#define STR_STATUS_LED_EMIT currentLangStrings->STR_STATUS_LED_EMIT
+#define STR_STATUS_LED_COLORS currentLangStrings->STR_STATUS_LED_COLORS
 #define STR_STICK_NAMES0 currentLangStrings->STR_STICK_NAMES0
 #define STR_STICK_NAMES1 currentLangStrings->STR_STICK_NAMES1
 #define STR_STICK_NAMES2 currentLangStrings->STR_STICK_NAMES2
@@ -992,6 +1008,8 @@
 #define STR_TOUCH_PANEL currentLangStrings->STR_TOUCH_PANEL
 #define STR_TRAINER_SHUTDOWN_ALARM currentLangStrings->STR_TRAINER_SHUTDOWN_ALARM
 #define STR_TRAINER_STILL_CONNECTED currentLangStrings->STR_TRAINER_STILL_CONNECTED
+#define STR_TRAINER_JACK_MODE currentLangStrings->STR_TRAINER_JACK_MODE
+#define STR_TRAINER_JACK_MODES currentLangStrings->STR_TRAINER_JACK_MODES
 #define STR_TRAINER currentLangStrings->STR_TRAINER
 #define STR_TRIM currentLangStrings->STR_TRIM
 #define STR_TRIMINC currentLangStrings->STR_TRIMINC
@@ -1036,6 +1054,7 @@
 #define STR_VOICE_ESPANOL currentLangStrings->STR_VOICE_ESPANOL
 #define STR_VOICE_FINNISH currentLangStrings->STR_VOICE_FINNISH
 #define STR_VOICE_FRANCAIS currentLangStrings->STR_VOICE_FRANCAIS
+#define STR_VOICE_ARABIC currentLangStrings->STR_VOICE_ARABIC
 #define STR_VOICE_HEBREW currentLangStrings->STR_VOICE_HEBREW
 #define STR_VOICE_HUNGARIAN currentLangStrings->STR_VOICE_HUNGARIAN
 #define STR_VOICE_ITALIANO currentLangStrings->STR_VOICE_ITALIANO
@@ -1084,6 +1103,7 @@
 #define STR_ISRM_RF_PROTOCOLS currentLangStrings->STR_ISRM_RF_PROTOCOLS
 #define STR_JACK_MODES currentLangStrings->STR_JACK_MODES
 #define STR_MMMINV currentLangStrings->STR_MMMINV
+#define STR_MODEL_USBMODES currentLangStrings->STR_MODEL_USBMODES
 #define STR_MODULE_PROTOCOLS currentLangStrings->STR_MODULE_PROTOCOLS
 #define STR_MONTHS currentLangStrings->STR_MONTHS
 #define STR_OFFON currentLangStrings->STR_OFFON

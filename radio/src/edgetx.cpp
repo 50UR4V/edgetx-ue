@@ -42,9 +42,14 @@
 #include "timers_driver.h"
 
 #include "switches.h"
+#include "warning_checks.h"
 #include "inactivity_timer.h"
 #include "input_mapping.h"
 #include "trainer.h"
+
+#if defined(VOICE_CONTROL_SENSOR)
+#include "drivers/CI1302_voice_integration.h"
+#endif
 
 #include "tasks.h"
 #include "tasks/mixer_task.h"
@@ -148,7 +153,7 @@ void checkValidMCU(void)
   #define TARGET_IDCODE   0x419
 #elif defined(STM32F413xx)
   #define TARGET_IDCODE   0x463
-#elif defined(STM32H750xx) || defined(STM32H747xx)
+#elif defined(STM32H750xx) || defined(STM32H747xx) || defined(STM32H743xx)
   #define TARGET_IDCODE   0x450
 #elif defined(STM32H7RS)
   #define TARGET_IDCODE   0x485
@@ -170,6 +175,14 @@ void checkValidMCU(void)
 #endif
 }
 
+// The firmware time base. Counted in the hardware timer interrupt, so that
+// the mixer (logical switch delays, model timers, special functions) keeps
+// time whatever the lower-priority timer task is busy with.
+void per10msIsr()
+{
+  g_tmr10ms = g_tmr10ms + 1;
+}
+
 // ADR-0020: the companion tick MUST NOT run in the 10ms timer-service-task callback (per10ms) — it does
 // SD I/O, USB TX, list/g_model mutation that races the main/telemetry tasks (power-off on colorlcd).
 // It now runs from the MAIN task (perMain, see main.cpp). per10ms only advances time.
@@ -178,8 +191,6 @@ void per10ms()
 {
   DEBUG_TIMER_START(debugTimerPer10ms);
   DEBUG_TIMER_SAMPLE(debugTimerPer10msPeriod);
-
-  g_tmr10ms++;
 
 #if defined(GUI)
   if (lightOffCounter) lightOffCounter--;
@@ -235,6 +246,9 @@ void per10ms()
 #if defined(CSD203_SENSOR) && !defined(SIMU)
   readCSD203();
 #endif
+#if defined(VOICE_CONTROL_SENSOR) && !defined(SIMU)
+  CI1302_voiceIntegrationPer10ms();
+#endif
 
   telemetryInterrupt10ms();
 
@@ -260,12 +274,24 @@ void per10ms()
 
 FlightModeData *flightModeAddress(uint8_t idx)
 {
-  return &g_model.flightModeData[idx];
+  return reinterpret_cast<FlightModeData*>(
+    g_modelArena.sectionBase(ARENA_FLIGHT_MODES)) + idx;
 }
 
-ExpoData *expoAddress(uint8_t idx )
+GVarData *gvarDataAddress(uint8_t idx)
 {
-  return &g_model.expoData[idx];
+  return reinterpret_cast<GVarData*>(
+    g_modelArena.sectionBase(ARENA_GVAR_DATA)) + idx;
+}
+
+uint16_t getFlightModeCount()
+{
+  return g_modelArena.sectionCount(ARENA_FLIGHT_MODES);
+}
+
+uint16_t getGVarCount()
+{
+  return g_modelArena.sectionCount(ARENA_GVAR_DATA);
 }
 
 LimitData *limitAddress(uint8_t idx)
@@ -276,6 +302,21 @@ LimitData *limitAddress(uint8_t idx)
 USBJoystickChData *usbJChAddress(uint8_t idx)
 {
   return &g_model.usbJoystickCh[idx];
+}
+
+CurveHeader *curveHeaderAddress(uint8_t idx)
+{
+  return reinterpret_cast<CurveHeader*>(
+      g_modelArena.sectionBase(ARENA_CURVES)) + idx;
+}
+
+CurveHeader *curveHeaderAllocAt(uint8_t idx)
+{
+  if (idx >= g_modelArena.sectionCount(ARENA_CURVES)) {
+    if (!g_modelArena.ensureSectionCapacity(ARENA_CURVES, idx + 1))
+      return nullptr;
+  }
+  return curveHeaderAddress(idx);
 }
 
 
@@ -318,6 +359,10 @@ void generalDefaultSwitches()
 #endif
 #endif
   }
+
+#if defined(VOICE_CONTROL_SENSOR)
+  CI1302_voiceSwitchSetDefaults();
+#endif
 }
 
 void generalDefaultUILanguage()
@@ -346,7 +391,8 @@ void generalDefault()
 #if defined(DEFAULT_INTERNAL_MODULE)
     g_eeGeneral.internalModule = DEFAULT_INTERNAL_MODULE;
     if (g_eeGeneral.internalModule == MODULE_TYPE_CROSSFIRE)
-      g_eeGeneral.internalModuleBaudrate = min(1, (int)CROSSFIRE_MAX_INTERNAL_BAUDRATE);  // 921k if possible
+      g_eeGeneral.internalModuleBaudrate = CROSSFIRE_INDEX_TO_STORE(
+          min<int>(DEFAULT_INT_CROSSFIRE_BR_IDX, (int)CROSSFIRE_MAX_INTERNAL_BAUDRATE));
 #endif
 
   adcCalibDefaults();
@@ -444,6 +490,7 @@ void generalDefault()
   uint8_t defaultCalib[] = DEFAULT_6POS_CALIB;
   StepsCalibData* calib = (StepsCalibData*)&g_eeGeneral.calib[DEFAULT_6POS_IDX];
 
+  calib->count = XPOTS_MULTIPOS_COUNT - 1;
   for (int i = 0; i < 5; i++) {
     calib->steps[i] = defaultCalib[i];
   }
@@ -472,7 +519,7 @@ bool isInputRecursive(int index)
       break;
     else if (line->chn < index)
       continue;
-    else if (line->srcRaw >= MIXSRC_FIRST_LOGICAL_SWITCH)
+    else if (line->srcRaw.type >= SOURCE_TYPE_LOGICAL_SWITCH)
       return true;
   }
   return false;
@@ -481,43 +528,41 @@ bool isInputRecursive(int index)
 #if defined(AUTOSOURCE)
 constexpr int MULTIPOS_STEP_SIZE = (2 * RESX) / XPOTS_MULTIPOS_COUNT;
 
-int8_t getMovedSource(uint8_t min)
+SourceRef getMovedSource()
 {
-  int8_t result = 0;
+  SourceRef result = {};
   static tmr10ms_t s_move_last_time = 0;
 
   static int16_t inputsStates[MAX_INPUTS];
-  if (min <= MIXSRC_FIRST_INPUT) {
-    for (uint8_t i = 0; i < MAX_INPUTS; i++) {
-      if (abs(anas[i] - inputsStates[i]) > MULTIPOS_STEP_SIZE) {
-        if (!isInputRecursive(i)) {
-          result = MIXSRC_FIRST_INPUT + i;
-          break;
-        }
+  for (uint8_t i = 0; i < MAX_INPUTS; i++) {
+    if (abs(anas[i] - inputsStates[i]) > MULTIPOS_STEP_SIZE) {
+      if (!isInputRecursive(i)) {
+        result = SourceRef_(SOURCE_TYPE_INPUT, i);
+        break;
       }
     }
   }
 
   static int16_t trimStates[MAX_TRIMS];
-  if (result == 0) {
+  if (result.isNone()) {
     for (uint8_t i = 0; i < MAX_TRIMS; i++) {
       if (abs(getTrimValue(mixerCurrentFlightMode, i) - trimStates[i]) > 0) {
-        result = MIXSRC_FIRST_TRIM + i;
+        result = SourceRef_(SOURCE_TYPE_TRIM, i);
         break;
       }
     }
   }
 
   static int16_t sourcesStates[MAX_ANALOG_INPUTS];
-  if (result == 0) {
+  if (result.isNone()) {
     for (uint8_t i = 0; i < MAX_ANALOG_INPUTS; i++) {
       if (abs(calibratedAnalogs[i] - sourcesStates[i]) > MULTIPOS_STEP_SIZE) {
         auto offset = adcGetInputOffset(ADC_INPUT_FLEX);
         if (i >= offset) {
-          result = MIXSRC_FIRST_POT + i - offset;
+          result = SourceRef_(SOURCE_TYPE_POT, (uint16_t)(i - offset));
           break;
         }
-        result = MIXSRC_FIRST_STICK + inputMappingConvertMode(i);
+        result = SourceRef_(SOURCE_TYPE_STICK, (uint16_t)inputMappingConvertMode(i));
         break;
       }
     }
@@ -525,10 +570,10 @@ int8_t getMovedSource(uint8_t min)
 
   bool recent = ((tmr10ms_t)(get_tmr10ms() - s_move_last_time) > 10);
   if (recent) {
-    result = 0;
+    result.clear();
   }
 
-  if (result || recent) {
+  if (!result.isNone() || recent) {
     memcpy(inputsStates, anas, sizeof(inputsStates));
     memcpy(sourcesStates, calibratedAnalogs, sizeof(sourcesStates));
 	for (uint8_t i = 0; i < MAX_TRIMS; i++) trimStates[i] = getTrimValue(mixerCurrentFlightMode, i);
@@ -543,9 +588,9 @@ int8_t getMovedSource(uint8_t min)
 #if defined(FLIGHT_MODES)
 uint8_t getFlightMode()
 {
-  for (uint8_t i=1; i<MAX_FLIGHT_MODES; i++) {
-    FlightModeData *phase = &g_model.flightModeData[i];
-    if (phase->swtch && getSwitch(phase->swtch)) {
+  for (uint8_t i=1; i<getFlightModeCount(); i++) {
+    FlightModeData *phase = flightModeAddress(i);
+    if (!phase->swtch.isNone() && getSwitch(phase->swtch)) {
       return i;
     }
   }
@@ -555,6 +600,13 @@ uint8_t getFlightMode()
 
 trim_t getRawTrimValue(uint8_t phase, uint8_t idx)
 {
+  // A trim can follow another flight mode's, and an input can name its trim:
+  // both numbers come from the model file. One that is outside reads as
+  // "no trim" instead of whatever lies behind the flight modes.
+  if (phase >= getFlightModeCount() || idx >= MAX_TRIMS) {
+    trim_t none = {0, TRIM_MODE_NONE};
+    return none;
+  }
   FlightModeData * p = flightModeAddress(phase);
   return p->trim[idx];
 }
@@ -562,7 +614,7 @@ trim_t getRawTrimValue(uint8_t phase, uint8_t idx)
 int getTrimValue(uint8_t phase, uint8_t idx)
 {
   int result = 0;
-  for (uint8_t i=0; i<MAX_FLIGHT_MODES; i++) {
+  for (uint8_t i=0; i<getFlightModeCount(); i++) {
     trim_t v = getRawTrimValue(phase, idx);
     if (v.mode == TRIM_MODE_NONE || v.mode == TRIM_MODE_3POS) {
       return result;
@@ -585,7 +637,8 @@ int getTrimValue(uint8_t phase, uint8_t idx)
 
 bool setTrimValue(uint8_t phase, uint8_t idx, int trim)
 {
-  for (uint8_t i=0; i<MAX_FLIGHT_MODES; i++) {
+  for (uint8_t i=0; i<getFlightModeCount(); i++) {
+    if (phase >= getFlightModeCount() || idx >= MAX_TRIMS) return false;
     trim_t & v = flightModeAddress(phase)->trim[idx];
     if (v.mode == TRIM_MODE_NONE || v.mode == TRIM_MODE_3POS)
       return false;
@@ -616,7 +669,7 @@ ls_telemetry_value_t maxTelemValue(source_t channel)
   return MIXSRC_MAX_VALUE;
 }
 
-void calcBacklightValue(int16_t source)
+void calcBacklightValue(const SourceRef& source)
 {
   getvalue_t raw = getValue(source);
 #if defined(COLORLCD)
@@ -631,7 +684,7 @@ void calcBacklightValue(int16_t source)
 
 #define VOLUME_SOURCE_DEADZONE 10       // how much must a input value change to actually be considered for new volume setting
 
-void calcVolumeValue(int16_t source)
+void calcVolumeValue(const SourceRef& source)
 {
   int32_t shifted = 1024 + getValue(source);
   int32_t v;
@@ -642,8 +695,96 @@ void calcVolumeValue(int16_t source)
             (2048 - VOLUME_SOURCE_DEADZONE);
     if (v > VOLUME_LEVEL_MAX) v = VOLUME_LEVEL_MAX;
   }
+#if defined(AUDIO)
   requiredSpeakerVolume = (int16_t)v;
+#else
+  (void)v;
+#endif
 }
+
+#if defined(STATUS_LED_PWM)
+void calcStatusLedBright(const SourceRef& source)
+{
+  int32_t v = (1024 + getValue(source)) * STATUS_LED_BRIGHT_MAX / 2048;
+  requiredStatusLedBright = limit<int32_t>(0, v, STATUS_LED_BRIGHT_MAX);
+}
+#endif
+
+#if defined(STATUS_LED_COLORS)
+static uint8_t _statusLedPhase = STATUS_LED_PHASE_BOOT;
+static uint8_t _statusLedColor = STATUS_LED_COLOR_DEFAULT;
+
+bool statusLedColorAvailable(int color)
+{
+  switch (color) {
+    case STATUS_LED_COLOR_RED:   return STATUS_LED_HAS_RED;
+    case STATUS_LED_COLOR_GREEN: return STATUS_LED_HAS_GREEN;
+    case STATUS_LED_COLOR_BLUE:  return STATUS_LED_HAS_BLUE;
+    default:                     return false;
+  }
+}
+
+uint8_t statusLedPhaseColor(uint8_t phase)
+{
+  // the stored choice, else the phase default, else whatever the radio has
+  static const uint8_t fallback[][3] = {
+    {STATUS_LED_COLOR_RED, STATUS_LED_COLOR_BLUE, STATUS_LED_COLOR_GREEN},
+    {STATUS_LED_COLOR_BLUE, STATUS_LED_COLOR_GREEN, STATUS_LED_COLOR_RED},
+    {STATUS_LED_COLOR_GREEN, STATUS_LED_COLOR_BLUE, STATUS_LED_COLOR_RED},
+  };
+
+  uint8_t color, row;
+  switch (phase) {
+    case STATUS_LED_PHASE_ERROR: color = g_eeGeneral.statusLedError; row = 0; break;
+    case STATUS_LED_PHASE_EMIT:  color = g_eeGeneral.statusLedEmit;  row = 2; break;
+    default:                     color = g_eeGeneral.statusLedReady; row = 1; break;
+  }
+
+  if (statusLedColorAvailable(color)) return color;
+  for (auto c : fallback[row])
+    if (statusLedColorAvailable(c)) return c;
+  return STATUS_LED_COLOR_RED;
+}
+
+static bool statusLedEmitting()
+{
+  for (uint8_t i = 0; i < NUM_MODULES; i++) {
+    if (moduleState[i].protocol != PROTOCOL_CHANNELS_NONE) return true;
+  }
+  return false;
+}
+
+void checkStatusLed()
+{
+  // boot lights every LED, until the radio reports itself ready
+  if (_statusLedPhase == STATUS_LED_PHASE_BOOT) return;
+
+  uint8_t phase = _statusLedPhase;
+  if (phase != STATUS_LED_PHASE_ERROR)
+    phase = statusLedEmitting() ? STATUS_LED_PHASE_EMIT : STATUS_LED_PHASE_READY;
+
+  uint8_t color = statusLedPhaseColor(phase);
+  if (color != _statusLedColor) {
+    _statusLedColor = color;
+    switch (color) {
+      case STATUS_LED_COLOR_RED:   ledRed(); break;
+      case STATUS_LED_COLOR_GREEN: ledGreen(); break;
+      default:                     ledBlue(); break;
+    }
+  }
+
+#if defined(STATUS_LED_PWM)
+  ledSetBrightness(requiredStatusLedBright);
+#endif
+}
+
+void statusLedSetPhase(uint8_t phase)
+{
+  // perMain does not run during the long operations that report an error
+  _statusLedPhase = phase;
+  checkStatusLed();
+}
+#endif
 
 void checkBacklight()
 {
@@ -689,257 +830,6 @@ void resetBacklightTimeout()
   lightOffCounter = (autoOff*250) << 1;
 }
 
-
-#if defined(MULTIMODULE)
-void checkMultiLowPower()
-{
-  bool low_power_warning = false;
-  for (uint8_t i = 0; i < MAX_MODULES; i++) {
-    if (isModuleMultimodule(i) &&
-        g_model.moduleData[i].multi.lowPowerMode) {
-      low_power_warning = true;
-    }
-  }
-
-  if (low_power_warning) {
-    ALERT("MULTI", STR_WARN_MULTI_LOWPOWER, AU_ERROR);
-  }
-}
-#endif
-
-static void checkRTCBattery()
-{
-  if (!mixerTaskRunning()) getADC();
-  if (getRTCBatteryVoltage() < 200) {
-    ALERT(STR_BATTERY, STR_WARN_RTC_BATTERY_LOW, AU_ERROR);
-  }
-}
-
-void checkSDfreeStorage() {
-  if(sdIsFull()) {
-    ALERT(STR_SD_CARD, STR_SDCARD_FULL, AU_ERROR);
-  }
-}
-
-static void checkFailsafe()
-{
-  for (int i=0; i<NUM_MODULES; i++) {
-#if defined(MULTIMODULE)
-    // use delayed check for MPM
-    if (isModuleMultimodule(i)) break;
-#endif
-    if (isModuleFailsafeAvailable(i)) {
-      ModuleData & moduleData = g_model.moduleData[i];
-      if (moduleData.failsafeMode == FAILSAFE_NOT_SET) {
-        ALERT(STR_FAILSAFEWARN, STR_NO_FAILSAFE, AU_ERROR);
-        break;
-      }
-    }
-  }
-}
-
-#if defined(GUI)
-void checkAll(bool isBootCheck)
-{
-  checkSDfreeStorage();
-
-  // we don't check the throttle stick if the radio is not calibrated
-  if (g_eeGeneral.chkSum == evalChkSum()) {
-    checkThrottleStick();
-  }
-
-  checkSwitches();
-  checkFailsafe();
-
-  if (isBootCheck && !g_eeGeneral.disableRtcWarning) {
-    // only done once at board start
-    enableVBatBridge();
-    checkRTCBattery();
-  }
-  disableVBatBridge();
-
-  if (g_model.displayChecklist && modelHasNotes()) {
-    cancelSplash();
-#if defined(COLORLCD)
-    readChecklist();
-#else
-    readModelNotes();
-#endif
-  }
-
-#if defined(MULTIMODULE)
-  checkMultiLowPower();
-#endif
-
-#if defined(COLORLCD)
-  if (!waitKeysReleased()) {
-    auto dlg = new FullScreenDialog(WARNING_TYPE_ALERT, STR_KEYSTUCK);
-    LED_ERROR_BEGIN();
-    AUDIO_ERROR_MESSAGE(AU_ERROR);
-
-    tmr10ms_t tgtime = get_tmr10ms() + 500;
-    uint32_t keys = readKeys();
-
-    std::string strKeys;
-    for (int i = 0; i < (int)MAX_KEYS; i++) {
-      if (keys & (1 << i)) {
-        strKeys += std::string(keysGetLabel(EnumKeys(i)));
-      }
-    }
-
-    dlg->setMessage(strKeys.c_str());
-    MainWindow::instance()->blockUntilClose(true, [=]() {
-      if (dlg->deleted()) return true;
-      if ((tgtime < get_tmr10ms()) || !keyDown()) {
-        dlg->deleteLater();
-        return true;
-      }
-      return false;
-    });
-    LED_ERROR_END();
-  }
-#else
-  if (!waitKeysReleased()) {
-    showMessageBox(STR_KEYSTUCK);
-    tmr10ms_t tgtime = get_tmr10ms() + 500;
-    while (tgtime != get_tmr10ms()) {
-      sleep_ms(1);
-      WDG_RESET();
-    }
-  }
-#endif
-
-#if defined(EXTERNAL_ANTENNA)
-  checkExternalAntenna();
-#endif
-
-  START_SILENCE_PERIOD();
-}
-#endif // GUI
-
-bool isThrottleWarningAlertNeeded()
-{
-  if (g_model.disableThrottleWarning) {
-    return false;
-  }
-
-  uint8_t thr_src = throttleSource2Source(g_model.thrTraceSrc);
-
-  // in case an output channel is choosen as throttle source
-  // we assume the throttle stick is the input (no computed channels yet)
-  if (thr_src >= MIXSRC_FIRST_CH) {
-    thr_src = throttleSource2Source(0);
-  }
-
-  if (!mixerTaskRunning()) getADC();
-  evalInputs(e_perout_mode_notrainer); // let do evalInputs do the job
-
-  int16_t v = getValue(thr_src);
-
-  // TODO: this looks fishy....
-  if (g_model.thrTraceSrc && g_model.throttleReversed) {
-    v = -v;
-  }
-
-  if (g_model.enableCustomThrottleWarning) {
-    int16_t idleValue = (int32_t)RESX *
-                        (int32_t)g_model.customThrottleWarningPosition /
-                        (int32_t)100;
-    return abs(v - idleValue) > THRCHK_DEADBAND;
-  } else {
-#if defined(SURFACE_RADIO) // surface radio, stick centered
-    return v > THRCHK_DEADBAND;
-#else
-    return v > THRCHK_DEADBAND - RESX;
-#endif
-  }
-}
-
-#if defined(COLORLCD)
-void checkThrottleStick()
-{
-  char throttleNotIdle[strlen(STR_THROTTLE_NOT_IDLE) + 9];
-  if (isThrottleWarningAlertNeeded()) {
-    if (g_model.enableCustomThrottleWarning) {
-    sprintf(throttleNotIdle, "%s (%d%%)", STR_THROTTLE_NOT_IDLE, g_model.customThrottleWarningPosition);
-    }
-    else {
-      strcpy(throttleNotIdle, STR_THROTTLE_NOT_IDLE);
-    }
-    LED_ERROR_BEGIN();
-    auto dialog = new ThrottleWarnDialog(throttleNotIdle);
-    MainWindow::instance()->blockUntilClose(true, [=]() {
-      return dialog->deleted();
-    });
-    LED_ERROR_END();
-  }
-}
-#else
-void checkThrottleStick()
-{
-  char throttleNotIdle[strlen(STR_THROTTLE_NOT_IDLE) + 9];
-  if (!isThrottleWarningAlertNeeded()) {
-    return;
-  }
-  if (g_model.enableCustomThrottleWarning) {
-    sprintf(throttleNotIdle, "%s (%d%%)", STR_THROTTLE_NOT_IDLE, g_model.customThrottleWarningPosition);
-  }
-  else {
-    strcpy(throttleNotIdle, STR_THROTTLE_NOT_IDLE);
-  }
-  // first - display warning; also deletes inputs if any have been before
-  LED_ERROR_BEGIN();
-  RAISE_ALERT(STR_THROTTLE_UPPERCASE, throttleNotIdle, STR_PRESS_ANY_KEY_TO_SKIP, AU_THROTTLE_ALERT);
-
-#if defined(PWR_BUTTON_PRESS)
-  bool refresh = false;
-#endif
-
-  while (!keyDown()) {
-    if (!isThrottleWarningAlertNeeded()) {
-      return;
-    }
-
-#if defined(PWR_BUTTON_PRESS)
-    uint32_t power = pwrCheck();
-    if (power == e_power_off) {
-      drawSleepBitmap();
-      boardOff();
-      break;
-    }
-    else if (power == e_power_press) {
-      refresh = true;
-    }
-    else if (power == e_power_on && refresh) {
-      RAISE_ALERT(STR_THROTTLE_UPPERCASE, throttleNotIdle, STR_PRESS_ANY_KEY_TO_SKIP, AU_NONE);
-      refresh = false;
-    }
-#else
-    if (pwrCheck() == e_power_off) {
-      break;
-    }
-#endif
-
-    checkBacklight();
-
-    WDG_RESET();
-    sleep_ms(10);
-  }
-
-  LED_ERROR_END();
-}
-#endif
-
-void checkAlarm() // added by Gohst
-{
-  if (g_eeGeneral.disableAlarmWarning) {
-    return;
-  }
-
-  if (IS_SOUND_OFF()) {
-    ALERT(STR_ALARMSWARN, STR_ALARMSDISABLED, AU_ERROR);
-  }
-}
 
 #if !defined(COLORLCD)
 void alert(const char * title, const char * msg , uint8_t sound)
@@ -1047,8 +937,8 @@ void checkTrims()
 #if defined(GVARS)
     if (TRIM_REUSED(idx)) {
       int8_t gvar = trimGvar[idx];
-      int16_t vmin = GVAR_MIN + g_model.gvars[gvar].min;
-      int16_t vmax = GVAR_MAX - g_model.gvars[gvar].max;
+      int16_t vmin = GVAR_MIN + gvarDataAddress(gvar)->min;
+      int16_t vmax = GVAR_MAX - gvarDataAddress(gvar)->max;
       if (after < vmin) {
         after = vmin;
         beepTrim = false;
@@ -1070,6 +960,16 @@ void checkTrims()
       // Determine Max and Min trim values based on Extended Trim setting
       int16_t tMax = g_model.extendedTrims ? TRIM_EXTENDED_MAX : TRIM_MAX;
       int16_t tMin = g_model.extendedTrims ? TRIM_EXTENDED_MIN : TRIM_MIN;
+
+      // With extended trims, also stop at the normal limit so that holding the
+      // trim does not run straight into the extended range. Releasing and
+      // pressing again continues. Only the normal trim beep is played here, as
+      // the min/max trim announcement is reserved for the extended limits.
+      if (g_model.extendedTrims &&
+          ((before < TRIM_MAX && after >= TRIM_MAX) ||
+           (before > TRIM_MIN && after <= TRIM_MIN))) {
+        killTrimEvents(event);
+      }
 
       // Play warning whe going past limits and remove any buffered trim moves
       if (before >= tMin && after <= tMin) {
@@ -1144,12 +1044,21 @@ void flightReset(uint8_t check)
 
   START_SILENCE_PERIOD();
 
+#if defined(VOICE_CONTROL_SENSOR) && !defined(SIMU)
+  CI1302_voiceIntegrationOnFlightReset();
+#endif
+
   RESET_THR_TRACE();
 
   logicalSwitchesReset();
 
   if (check) {
-    checkAll();
+    // Run the warning checks through the model-load state machine (pumped by
+    // perMain), non-blocking. Pulses are left running (WCC_FLIGHT_RESET terminal
+    // does not touch them, matching the old behaviour). The REQUEST_FLIGHT_RESET
+    // handler gates this on warningChecksIdle() so it can't clobber a sequence already
+    // in progress.
+    warningChecksStart(WCC_FLIGHT_RESET);
   }
 }
 
@@ -1264,12 +1173,14 @@ void instantTrim()
         ExpoData * expo = expoAddress(i);
         if (!EXPO_VALID(expo))
           break; // end of list
-        if (stick == expo->srcRaw - MIXSRC_FIRST_STICK) {
+        if (expo->srcRaw.type == SOURCE_TYPE_STICK && stick == expo->srcRaw.index) {
           if (expo->trimSource < 0) {
             // only default trims will be taken into account
             continue;
           }
           auto newDelta = anas[expo->chn] - anas_0[expo->chn];
+          // trim is reversed along with the input, see getSourceTrimValue()
+          if (virtualInputsTrimsReversed[expo->chn]) newDelta = -newDelta;
           if (addTrim && delta != newDelta) {
             // avoid 2 different delta values
             addTrim = false;
@@ -1305,7 +1216,7 @@ void copySticksToOffset(uint8_t ch)
     lim = LIMIT_MIN(ld);
   }
   zero = (zero*256000 - val*lim) / (1024*256-val);
-  ld->offset = (ld->revert ? -zero : zero);
+  ld->offset.setNumeric(ld->revert ? -zero : zero);
 
   mixerTaskStart();
   storageDirty(EE_MODEL);
@@ -1323,11 +1234,14 @@ void copyTrimsToOffset(uint8_t ch)
   evalFlightModeMixes(e_perout_mode_noinput-e_perout_mode_notrims, 0); // do output loop - only trims
 
   int16_t output = applyLimits(ch, chans[ch]) - zero;
-  int16_t v = g_model.limitData[ch].offset;
-  if (g_model.limitData[ch].revert)
-    output = -output;
-  v += (output * 125) / 128;
-  g_model.limitData[ch].offset = limit((int16_t)-1000, (int16_t)v, (int16_t)1000); // make sure the offset doesn't go haywire
+  LimitData* ld = limitAddress(ch);
+  if (!ld->offset.isSource) {
+    int16_t v = ld->offset.value;
+    if (ld->revert)
+      output = -output;
+    v += (output * 125) / 128;
+    ld->offset.setNumeric(limit((int16_t)-1000, (int16_t)v, (int16_t)1000)); // make sure the offset doesn't go haywire
+  }
 
   mixerTaskStart();
   storageDirty(EE_MODEL);
@@ -1336,8 +1250,8 @@ void copyTrimsToOffset(uint8_t ch)
 void copyMinMaxToOutputs(uint8_t ch)
 {
   LimitData *ld = limitAddress(ch);
-  int16_t min = ld->min;
-  int16_t max = ld->max;
+  ValueOrSource min = ld->min;
+  ValueOrSource max = ld->max;
   int16_t center = ld->ppmCenter;
 
   mixerTaskStop();
@@ -1430,12 +1344,14 @@ void moveTrimsToOffsets() // copy state of 3 primary to subtrim
 
   for (uint8_t i = 0; i < MAX_OUTPUT_CHANNELS; i++) {
     int16_t diff = applyLimits(i, chans[i]) - zeros[i];
-    int16_t v = g_model.limitData[i].offset;
-    if (g_model.limitData[i].revert)
+    LimitData* ld = limitAddress(i);
+    if (ld->offset.isSource) continue;
+    int16_t v = ld->offset.value;
+    if (ld->revert)
       diff = -diff;
     v += (diff * 125) / 128;
 
-    g_model.limitData[i].offset = limit((int16_t) -1000, (int16_t) v, (int16_t) 1000); // make sure the offset doesn't go haywire
+    ld->offset.setNumeric(limit((int16_t) -1000, (int16_t) v, (int16_t) 1000)); // make sure the offset doesn't go haywire
   }
 
   // reset all trims, except throttle (if throttle trim)
@@ -1443,7 +1359,7 @@ void moveTrimsToOffsets() // copy state of 3 primary to subtrim
     auto thrStick = g_model.getThrottleStickTrimSource() - MIXSRC_FIRST_TRIM;
     if (i != thrStick || !g_model.thrTrim) {
       int16_t original_trim = getTrimValue(mixerCurrentFlightMode, i);
-      for (uint8_t fm=0; fm<MAX_FLIGHT_MODES; fm++) {
+      for (uint8_t fm=0; fm<getFlightModeCount(); fm++) {
         trim_t trim = getRawTrimValue(fm, i);
         if (trim.mode / 2 == fm)
           setTrimValue(fm, i, trim.value - original_trim);
@@ -1464,6 +1380,15 @@ void edgeTxInit()
 {
   TRACE("edgeTxInit");
 
+  // Were the pre-flight checks holding the RF off when the radio last
+  // stopped? Read once per boot, which also clears the record: it outlives
+  // power off on the RTC battery, and a stale one would keep the RF off after
+  // a restart in flight.
+  bool heldByChecks = abnormalRebootTakeChecksHold();
+
+  modelArenaInit();
+  radioArenaInit();
+
 #if defined(COLORLCD)
   // SD_CARD_PRESENT() does not work properly on most
   // B&W targets, so that we need to delay the detection
@@ -1478,9 +1403,11 @@ void edgeTxInit()
     startSplash();
 
 #if !defined(COLORLCD)
+#if defined(GUI)
   // TODO add a function for this (duplicated)
   menuHandlers[0] = menuMainView;
   menuHandlers[1] = menuModelSelect;
+#endif
 
   lcdRefreshWait();
   lcdClear();
@@ -1568,7 +1495,12 @@ void edgeTxInit()
   if (UNEXPECTED_SHUTDOWN()) {
     // SDCARD not available, try to restore last model from RAM
     TRACE("rambackupRestore");
-    rambackupRestore();
+    if (!rambackupRestore()) {
+      // No usable backup (a model too large for it, or none written yet):
+      // the model on the card after all, rather than an empty one
+      if (!sdMounted()) sdInit();
+      storageReadAll();
+    }
     logicalSwitchesInit(true);
   }
   else {
@@ -1580,6 +1512,11 @@ void edgeTxInit()
 
 #if defined(USB_COMPANION)
   { extern void ueXposDefaultsAtBoot(); ueXposDefaultsAtBoot(); }   // s58: a 6-pos a settings reset left uncalibrated gets the board's default steps
+#endif
+
+#if defined(GUI) && !defined(COLORLCD) && defined(STARTUP_ANIMATION)
+  // Re-apply in case the early radio settings read failed
+  lcdSetContrast();
 #endif
 
   initSerialPorts();
@@ -1656,9 +1593,19 @@ void edgeTxInit()
 #endif // defined(COLORLCD)
     }
     else if (!(startOptions & OPENTX_START_NO_CHECKS)) {
-      checkAlarm();
-      checkAll(true);
-      PLAY_MODEL_NAME();
+      checkBootNotices();
+      checkBootSpecificWarnings();
+      // Arm the model-load state machine for the post-load warning sequence; it is
+      // pumped by perMain() once the main loop starts. It announces the model and
+      // starts pulses (WCC_BOOT terminal), so pulses stay held until checks clear.
+      warningChecksStart(WCC_BOOT);
+    }
+#else
+    // No screen: no calibration screen to open and no boot dialogs, but the
+    // checks that hold the RF off until the controls are safe run all the same.
+    if (!(startOptions & OPENTX_START_NO_CHECKS)) {
+      checkBootNotices();
+      warningChecksStart(WCC_BOOT);
     }
 #endif // defined(GUI)
 
@@ -1667,6 +1614,11 @@ void edgeTxInit()
       btChipPresent = 1;
     g_eeGeneral.bluetoothMode = oldBtMode;
 #endif
+  } else if (heldByChecks) {
+    // Restarted by the watchdog while the checks were holding the RF off: the
+    // controls are where the checks objected to them, so hold again. Only
+    // then: a restart in flight (nothing held) must bring the RF back at once.
+    warningChecksStart(WCC_BOOT);
   }
 
 #if defined(GUI) && !defined(COLORLCD) && !defined(STARTUP_ANIMATION)
@@ -1677,7 +1629,11 @@ void edgeTxInit()
 
   LED_ERROR_END();
 
-  pulsesStart();
+  // The normal-checks branch armed the model-load state machine (warningChecksIdle()
+  // is then false); it starts pulses at its terminal state once perMain() has
+  // pumped it, keeping RF silent until the boot checks clear. The calibration and
+  // OPENTX_START_NO_CHECKS paths don't arm it, so start pulses immediately here.
+  if (warningChecksIdle()) pulsesStart();
   WDG_ENABLE(WDG_DURATION);
 }
 
@@ -1879,7 +1835,12 @@ uint32_t pwrCheck()
 #endif
         {
 
-#if !defined(COLORLCD)
+#if !defined(GUI)
+          // Nobody to ask: holding the power switch this long, through the
+          // "model still powered" sound, is the confirmation.
+          pwr_check_state = PWR_CHECK_OFF;
+          return e_power_off;
+#elif !defined(COLORLCD)
 
           lcdRefreshWait();
           lcdClear();
@@ -2082,67 +2043,89 @@ bool modelTelemetryEnabled() {
   return FEATURE_ENABLED(modelTelemetryDisabled);
 }
 
-void getMixSrcRange(const int source, int16_t & valMin, int16_t & valMax, LcdFlags * flags)
+void getMixSrcRange(const SourceRef& source, int16_t & valMin, int16_t & valMax, LcdFlags * flags)
 {
-  int asrc = abs(source);
-
-  if (asrc >= MIXSRC_FIRST_TRIM && asrc <= MIXSRC_LAST_TRIM) {
-    valMax = g_model.extendedTrims ? TRIM_EXTENDED_MAX : TRIM_MAX;
-    valMin = -valMax;
-  }
+  switch (source.type) {
+    case SOURCE_TYPE_TRIM:
+      valMax = g_model.extendedTrims ? TRIM_EXTENDED_MAX : TRIM_MAX;
+      valMin = -valMax;
+      break;
 #if defined(LUA_INPUTS)
-  else if (asrc >= MIXSRC_FIRST_LUA && asrc <= MIXSRC_LAST_LUA) {
-    valMax = MIXSRC_MAX_VALUE;
-    valMin = -valMax;
-  }
+    case SOURCE_TYPE_LUA:
+      valMax = MIXSRC_MAX_VALUE;
+      valMin = -valMax;
+      break;
 #endif
-  else if (asrc < MIXSRC_FIRST_CH) {
-    valMax = 100;
-    valMin = -valMax;
-  }
-  else if (asrc <= MIXSRC_LAST_CH) {
-    valMax = g_model.extendedLimits ? LIMIT_EXT_PERCENT : 100;
-    valMin = -valMax;
-  }
+    case SOURCE_TYPE_CHANNEL:
+      valMax = g_model.extendedLimits ? LIMIT_EXT_PERCENT : 100;
+      valMin = -valMax;
+      break;
 #if defined(GVARS)
-  else if (asrc >= MIXSRC_FIRST_GVAR && asrc <= MIXSRC_LAST_GVAR) {
-    valMax = min<int>(CFN_GVAR_CST_MAX, MODEL_GVAR_MAX(asrc-MIXSRC_FIRST_GVAR));
-    valMin = max<int>(CFN_GVAR_CST_MIN, MODEL_GVAR_MIN(asrc-MIXSRC_FIRST_GVAR));
-    if (flags && g_model.gvars[asrc-MIXSRC_FIRST_GVAR].prec)
-      *flags |= PREC1;
-  }
+    case SOURCE_TYPE_GVAR:
+      valMax = min<int>(CFN_GVAR_CST_MAX, MODEL_GVAR_MAX(source.index));
+      valMin = max<int>(CFN_GVAR_CST_MIN, MODEL_GVAR_MIN(source.index));
+      if (flags && gvarDataAddress(source.index)->prec)
+        *flags |= PREC1;
+      break;
 #endif
-  else if (asrc == MIXSRC_TX_VOLTAGE) {
-    valMax =  255;
-    valMin = 0;
-    if (flags)
-      *flags |= PREC1;
-  }
+    case SOURCE_TYPE_TX_VOLTAGE:
+      valMax = 255;
+      valMin = 0;
+      if (flags)
+        *flags |= PREC1;
+      break;
+#if defined(MODULE_BATTERY_SENSOR)
+    case SOURCE_TYPE_TX_BATTERY:
+      if (ref.index == 0) {
+        valMax = 330;
+        valMin = -valMax;
+        if (flags)
+          *flags |= PREC1;
+      } else {
+        valMax = 30000;
+        valMin = -valMax;
+        if (flags)
+          *flags |= PREC2;
+      }
+      break;
+#endif
 #if defined(LUMINOSITY_SENSOR)
-  else if (asrc == MIXSRC_LIGHT) {
-    valMax = 100;
-    valMin = -valMax;
-  }
+    case SOURCE_TYPE_LIGHT:
+      valMax = 100;
+      valMin = -valMax;
+      break;
 #endif
-  else if (asrc == MIXSRC_TX_TIME) {
-    valMax =  23 * 60 + 59;
-    valMin = 0;
-  }
-  else if (asrc >= MIXSRC_FIRST_TIMER && asrc <= MIXSRC_LAST_TIMER) {
-    valMax =  9 * 60 * 60 - 1;
-    valMin = -valMax;
-    if (flags)
-      *flags |= TIMEHOUR;
-  }
-  else {
-    valMax = MIXSRC_MAX_VALUE;
-    valMin = -valMax;
+    case SOURCE_TYPE_TX_TIME:
+      valMax = 23 * 60 + 59;
+      valMin = 0;
+      break;
+    case SOURCE_TYPE_TIMER:
+      valMax = 9 * 60 * 60 - 1;
+      valMin = -valMax;
+      if (flags)
+        *flags |= TIMEHOUR;
+      break;
+    case SOURCE_TYPE_INPUT:
+    case SOURCE_TYPE_STICK:
+    case SOURCE_TYPE_POT:
+    case SOURCE_TYPE_MIN:
+    case SOURCE_TYPE_MAX:
+    case SOURCE_TYPE_HELI:
+    case SOURCE_TYPE_SWITCH:
+    case SOURCE_TYPE_TRAINER:
+      valMax = 100;
+      valMin = -valMax;
+      break;
+    default:
+      valMax = MIXSRC_MAX_VALUE;
+      valMin = -valMax;
+      break;
   }
 }
 
 bool validateLSV2Range(LogicalSwitchData* cs, int16_t& v2_min, int16_t& v2_max, LcdFlags* lf)
 {
-  getMixSrcRange(cs->v1, v2_min, v2_max, lf);
+  getMixSrcRange(cs->v1.source, v2_min, v2_max, lf);
   if ((cs->func == LS_FUNC_APOS) || (cs->func == LS_FUNC_ANEG)) {
     if (v2_min >= 0) {
       // min >= 0 && max >= 0
@@ -2171,8 +2154,8 @@ bool validateLSV2Range(LogicalSwitchData* cs, int16_t& v2_min, int16_t& v2_max, 
 
   bool rv = false;
 
-  if (cs->v2 < v2_min) { cs->v2 = v2_min; rv = true; }
-  else if (cs->v2 > v2_max) { cs->v2 = v2_max; rv = true; }
+  if (cs->v2.value < v2_min) { cs->v2.value = v2_min; rv = true; }
+  else if (cs->v2.value > v2_max) { cs->v2.value = v2_max; rv = true; }
 
   return rv;
 }
@@ -2182,9 +2165,9 @@ bool validateSFGV(CustomFunctionData* cfn)
   bool rv = false;
 
   if (CFN_FUNC(cfn) == FUNC_ADJUST_GVAR && CFN_GVAR_MODE(cfn) == FUNC_ADJUST_GVAR_CONSTANT) {
-    int16_t v = CFN_PARAM(cfn);
+    int32_t v = CFN_PARAM(cfn);
     int16_t vmin, vmax;
-    getMixSrcRange(CFN_GVAR_INDEX(cfn) + MIXSRC_FIRST_GVAR, vmin, vmax);
+    getMixSrcRange(SourceRef_(SOURCE_TYPE_GVAR, (uint16_t)CFN_GVAR_INDEX(cfn)), vmin, vmax);
     if (v < vmin) v = vmin;
     else if (v > vmax) v = vmax;
     if (CFN_PARAM(cfn) != v) rv = true;

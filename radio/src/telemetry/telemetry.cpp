@@ -21,7 +21,9 @@
 
 #include "edgetx.h"
 #include "multi.h"
+#include "notices.h"
 #include "os/async.h"
+#include "os/task.h"
 #include "os/timer.h"
 #include "pulses/afhds3.h"
 #include "pulses/flysky.h"
@@ -343,7 +345,7 @@ void telemetryWakeup()
 #if defined(PXX1) || defined(PXX2)
     if (isBadAntennaDetected()) {
       AUDIO_RAS_RED();
-      if (POPUP_WARNING_ON_UI_TASK(STR_WARNING, STR_ANTENNAPROBLEM))
+      if (noticePost(ALERT_ANTENNA_BAD, NOTICE_WARNING))
         SCHEDULE_NEXT_ALARMS_CHECK(10 /*seconds*/);
     }
 #endif
@@ -410,8 +412,10 @@ void telemetryInterrupt10ms()
 #if !defined(SIMU)
     telemetryData.rssi.reset();
 #endif
-    for (auto & telemetryItem: telemetryItems) {
-      if (telemetryItem.isAvailable()) {
+    for (int i=0; i<MAX_TELEMETRY_SENSORS; i++) {
+      const TelemetrySensor & sensor = g_model.telemetrySensors[i];
+      TelemetryItem & telemetryItem = telemetryItems[i];
+      if (telemetryItem.isAvailable() && !sensor.isOfflineFresh()) {
         telemetryItem.setOld();
       }
     }
@@ -456,22 +460,38 @@ OutputTelemetryBuffer outputTelemetryBuffer __DMA_NO_CACHE;
 
 #if defined(LUA)
 TelemetryQueue* luaInputTelemetryFifo = nullptr;
-// UltraEdge (docs/32): the extra-queue registry is COLORLCD-only upstream; also enable it under
-// USB_COMPANION so B&W companion targets (QX7/Pocket) can tap raw passthrough telemetry. Guarded
-// by our off-by-default flag, so stock B&W firmware is byte-for-byte unchanged.
-#if defined(COLORLCD) || defined(USB_COMPANION)
+#endif
+
 std::list<TelemetryQueue*> telemetryQueues;
+
+// Queues are registered and removed from the menus task, while frames are
+// pushed into them from the timer task (telemetry RX runs there, at a higher
+// priority). Both the list and the queue lifetime need to be serialised.
+static mutex_handle_t telemetryQueueMutex;
+
+void telemetryQueuesInit()
+{
+  mutex_create(&telemetryQueueMutex);
+}
 
 void registerTelemetryQueue(TelemetryQueue* queue)
 {
+  MutexLock lock = MutexLock::MakeInstance(&telemetryQueueMutex);
   telemetryQueues.emplace_back(queue);
 }
 
 void deregisterTelemetryQueue(TelemetryQueue* queue)
 {
+  MutexLock lock = MutexLock::MakeInstance(&telemetryQueueMutex);
   telemetryQueues.remove(queue);
 }
-#endif
+
+void destroyTelemetryQueue(TelemetryQueue* queue)
+{
+  MutexLock lock = MutexLock::MakeInstance(&telemetryQueueMutex);
+  telemetryQueues.remove(queue);
+  delete queue;
+}
 
 static void pushDataToQueue(TelemetryQueue* queue, uint8_t* data, int length)
 {
@@ -484,13 +504,27 @@ static void pushDataToQueue(TelemetryQueue* queue, uint8_t* data, int length)
 
 void pushTelemetryDataToQueues(uint8_t* data, int length)
 {
-#if defined(COLORLCD) || defined(USB_COMPANION)
-  for (auto it = telemetryQueues.cbegin(); it != telemetryQueues.cend(); ++it)
-    pushDataToQueue(*it, data, length);
-#endif
+  // Nothing registered is the usual case on a B&W radio, and this runs for
+  // every telemetry frame: the lock is taken only when there is a queue.
+  // The test is made without the lock on purpose. On the radio empty() is
+  // one aligned word read, and the only writers are the menus task's
+  // register/remove calls, which this task (higher priority, single core)
+  // can only interrupt, never run beside. A stale answer is harmless either
+  // way: "empty" while the first queue is being added skips a frame that
+  // queue would have got had it been registered an instant earlier, and
+  // "not empty" while the last one is being removed takes the lock and finds
+  // the list empty. Nothing is dereferenced before the lock is held. In the
+  // simulator, with real parallel threads, it is formally a data race on the
+  // list head with the same two outcomes.
+  if (!telemetryQueues.empty()) {
+    MutexLock lock = MutexLock::MakeInstance(&telemetryQueueMutex);
+    for (auto it = telemetryQueues.cbegin(); it != telemetryQueues.cend(); ++it)
+      pushDataToQueue(*it, data, length);
+  }
+#if defined(LUA)
   pushDataToQueue(luaInputTelemetryFifo, data, length);
-}
 #endif
+}
 
 #if defined(HARDWARE_INTERNAL_MODULE)
 static ModuleSyncStatus moduleSyncStatus[NUM_MODULES];

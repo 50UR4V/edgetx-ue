@@ -467,15 +467,19 @@ int luaLoadScriptFileToState(lua_State * L, const char * filename, const char * 
   memclear(&fnoLuaS, sizeof(FILINFO));
   memclear(&fnoLuaC, sizeof(FILINFO));
 
-  fnamelen = strlen(filename);
+  // resolve to an absolute path (works on exFAT)
+  char normPath[FF_MAX_LFN + 1];
+  etxNormalizePath(filename, normPath, sizeof(normPath));
+
+  fnamelen = strlen(normPath);
   // check if file extension is already in the file name and strip it
-  getFileExtension(filename, fnamelen, 0, nullptr, &extlen);
+  getFileExtension(normPath, fnamelen, 0, nullptr, &extlen);
   fnamelen -= extlen;
   if (fnamelen > sizeof(filenameFull) - sizeof(SCRIPT_BIN_EXT)) {
     TRACE_ERROR("luaLoadScriptFileToState(%s, %s): Error loading script: filename buffer overflow.\n", filename, lmode);
     return ret;
   }
-  strncat(filenameFull, filename, fnamelen);
+  strncat(filenameFull, normPath, fnamelen);
 
   // check if binary version exists
   strcpy(filenameFull + fnamelen, SCRIPT_BIN_EXT);
@@ -536,8 +540,9 @@ int luaLoadScriptFileToState(lua_State * L, const char * filename, const char * 
 
 #else  // !defined(LUA_COMPILER)
 
-  // use passed file name as-is
-  const char *filenameFull = filename;
+  // resolve to an absolute path (works on exFAT)
+  char filenameFull[FF_MAX_LFN + 1];
+  etxNormalizePath(filename, filenameFull, sizeof(filenameFull));
 
 #endif
 
@@ -595,10 +600,10 @@ static const char * getScriptName(uint8_t idx)
   } else
 #endif
   if (ref <= SCRIPT_FUNC_LAST) {
-    return g_model.customFn[ref - SCRIPT_FUNC_FIRST].play.name;
+    return customFnAddress(ref - SCRIPT_FUNC_FIRST)->play.name;
   }
   else if (ref <= SCRIPT_GFUNC_LAST) {
-    return g_eeGeneral.customFn[ref - SCRIPT_GFUNC_FIRST].play.name;
+    return globalFnAddress(ref - SCRIPT_GFUNC_FIRST)->play.name;
   }
 #if defined(PCBTARANIS)
   else if (ref <= SCRIPT_TELEMETRY_LAST) {
@@ -659,14 +664,14 @@ static bool luaLoadFunctionScript(uint8_t ref)
   if (ref <= SCRIPT_FUNC_LAST) {
     if (modelSFEnabled()) {
       idx = ref - SCRIPT_FUNC_FIRST;
-      fn = &g_model.customFn[idx];
+      fn = customFnAddress(idx);
     } else {
       return false;
     }
   }
   else if (radioGFEnabled()) {
     idx = ref - SCRIPT_GFUNC_FIRST;
-    fn = &g_eeGeneral.customFn[idx];
+    fn = globalFnAddress(idx);
   }
   else
     return false;
@@ -1020,7 +1025,7 @@ static void luaLoadScripts(bool init, const char * filename = nullptr)
 
 } // luaLoadScripts
 
-void luaGetValueAndPush(lua_State *L, int src);
+void luaGetValueAndPush(lua_State *L, SourceRef ref);
 
 #if !defined(COLORLCD)
 void luaExec(const char * filename)
@@ -1128,18 +1133,18 @@ static bool resumeLua(bool init, bool allowLcdUsage)
           if (ref <= SCRIPT_FUNC_LAST) {
             if (!modelSFEnabled()) continue;
             idx = ref - SCRIPT_FUNC_FIRST;
-            fn = &g_model.customFn[idx];
+            fn = customFnAddress(idx);
             functionsContext = &modelFunctionsContext;
           } else {
             if (!radioGFEnabled()) continue;
             idx = ref - SCRIPT_GFUNC_FIRST;
-            fn = &g_eeGeneral.customFn[idx];
+            fn = globalFnAddress(idx);
             functionsContext = &globalFunctionsContext;
           }
 
-          if (CFN_ACTIVE(fn) && CFN_SWITCH(fn)) {
+          if (CFN_ACTIVE(fn) && !fn->swtch.isNone()) {
             tmr10ms_t tmr10ms = get_tmr10ms();
-            if (getSwitch(CFN_SWITCH(fn)) && (functionsContext->lastFunctionTime[idx] == 0 || CFN_PLAY_REPEAT(fn) == 0)) {
+            if (getSwitch(fn->swtch) && (functionsContext->lastFunctionTime[idx] == 0 || CFN_PLAY_REPEAT(fn) == 0)) {
               lua_rawgeti(lsScripts, LUA_REGISTRYINDEX, sid.run);
               functionsContext->lastFunctionTime[idx] = tmr10ms;
             }
@@ -1405,7 +1410,10 @@ bool readToolName(char * toolName, const char * filename)
   char buffer[1024];
   UINT count;
 
-  if (f_open(&file, filename, FA_READ) != FR_OK) {
+  char fullPath[FF_MAX_LFN + 1];
+  etxNormalizePath(filename, fullPath, sizeof(fullPath));
+
+  if (f_open(&file, fullPath, FA_READ) != FR_OK) {
     return false;
   }
 
@@ -1440,7 +1448,37 @@ bool readToolName(char * toolName, const char * filename)
 bool isRadioScriptTool(const char * filename)
 {
   const char * ext = getFileExtension(filename);
-  return ext && !strcasecmp(ext, SCRIPT_EXT);
+  return ext && (!strcasecmp(ext, SCRIPT_EXT) || !strcasecmp(ext, SCRIPT_BIN_EXT));
+}
+
+// path: "<tools>/<name>" for a folder, "<tools>/<file>" otherwise.
+// Resolves it to the script to list; false = skip entry.
+bool resolveRadioScriptTool(char* path, bool inFolder)
+{
+  auto exists = [](const char* p) { return f_stat(p, nullptr) == FR_OK; };
+  if (inFolder) {
+    // skip folder if a sibling script with the same name exists (avoids duplicates)
+    auto plen = strlen(path);
+    if (plen + sizeof(SCRIPT_BIN_EXT) + sizeof("/main") > FF_MAX_LFN) return false;
+    strcpy(path + plen, SCRIPT_EXT);
+    if (exists(path)) return false;
+    strcpy(path + plen, SCRIPT_BIN_EXT);
+    if (exists(path)) return false;
+    strcpy(path + plen, "/main" SCRIPT_EXT);
+    if (exists(path)) return true;
+    strcpy(path + plen, "/main" SCRIPT_BIN_EXT);
+    return exists(path);
+  }
+  const char* ext = getFileExtension(path);
+  if (ext && !strcasecmp(ext, SCRIPT_BIN_EXT)) {
+    // skip .luac if the .lua source is listed instead
+    size_t len = strlen(path);
+    char src[FF_MAX_LFN + 1];
+    memcpy(src, path, len - (sizeof(SCRIPT_BIN_EXT) - 1));
+    strcpy(src + len - (sizeof(SCRIPT_BIN_EXT) - 1), SCRIPT_EXT);
+    if (exists(src)) return false;
+  }
+  return true;
 }
 
 void l_pushtableint(lua_State* ls, const char * key, int value)

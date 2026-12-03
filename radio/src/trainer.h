@@ -31,6 +31,10 @@ extern uint8_t currentTrainerMode;
 bool isTrainerConnected();
 void checkTrainerSignalWarning();
 
+// The trainer signal was there and is gone (the state behind the "trainer
+// lost" sound)
+bool trainerSignalLost();
+
 bool isTrainerValid();
 void trainerResetTimer();
 void trainerDecTimer();

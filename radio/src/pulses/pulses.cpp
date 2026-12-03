@@ -20,7 +20,7 @@
  */
 
 // #include "hal.h"
-#include "edgetx.h"
+#include "edgetx_core.h"
 
 #include "mixer_scheduler.h"
 #include "heartbeat_driver.h"
@@ -96,6 +96,9 @@ TrainerPulsesData trainerPulsesData __DMA_NO_CACHE;
 
 void pulsesStart()
 {
+  // not while the pre-flight checks hold the RF off: they start it
+  if (mixerTaskStartHeld()) return;
+
   telemetryStart();
   mixerTaskStart();
 }
@@ -486,7 +489,7 @@ static void pulsesEnableModule(uint8_t module, uint8_t protocol)
       break;
 #endif
 
-#if defined(DSM2)
+#if defined(DSMP)
     case PROTOCOL_CHANNELS_DSMP:
       _init_module(module, &DSMPDriver);
       break;

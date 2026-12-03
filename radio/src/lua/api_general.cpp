@@ -27,11 +27,13 @@
 #include "stamp.h"
 #include "lua_api.h"
 #include "api_filesystem.h"
+#include "lib_file.h"
 #include "hal/module_port.h"
 #include "hal/adc_driver.h"
 #include "hal/rotary_encoder.h"
 #include "switches.h"
 #include "input_mapping.h"
+#include "os/task.h"
 #if defined(LED_STRIP_GPIO)
 #include "boards/generic_stm32/rgb_leds.h"
 #include "hal/rgbleds.h"
@@ -47,6 +49,7 @@
 #if defined(MULTIMODULE)
   #include "telemetry/multi.h"
 #endif
+#include "telemetry/multi_buffer.h"
 
 #if defined(CROSSFIRE)
   #include "telemetry/crossfire.h"
@@ -306,28 +309,29 @@ static void luaPushCells(lua_State* L, TelemetrySensor & telemetrySensor, Teleme
   }
 }
 
-void luaGetValueAndPush(lua_State* L, int src)
+void luaGetValueAndPush(lua_State* L, SourceRef ref)
 {
-  getvalue_t value = getValue(src); // ignored for GPS, DATETIME, and CELLS
+  getvalue_t value = getValue(ref); // ignored for GPS, DATETIME, and CELLS
 
-  if (src >= MIXSRC_FIRST_TELEM && src <= MIXSRC_LAST_TELEM) {
-    div_t qr = div(src-MIXSRC_FIRST_TELEM, 3);
+  if (ref.type == SOURCE_TYPE_TELEMETRY) {
+    int sensorIdx = ref.index / 3;
+    int subindex = ref.index % 3;
     // telemetry values
-    if (TELEMETRY_STREAMING() && telemetryItems[qr.quot].isAvailable()) {
-      TelemetrySensor & telemetrySensor = g_model.telemetrySensors[qr.quot];
+    if (TELEMETRY_STREAMING() && telemetryItems[sensorIdx].isAvailable()) {
+      TelemetrySensor & telemetrySensor = g_model.telemetrySensors[sensorIdx];
       switch (telemetrySensor.unit) {
         case UNIT_GPS:
-          luaPushLatLon(L, telemetrySensor, telemetryItems[qr.quot]);
+          luaPushLatLon(L, telemetrySensor, telemetryItems[sensorIdx]);
           break;
         case UNIT_DATETIME:
-          luaPushTelemetryDateTime(L, telemetrySensor, telemetryItems[qr.quot]);
+          luaPushTelemetryDateTime(L, telemetrySensor, telemetryItems[sensorIdx]);
           break;
         case UNIT_TEXT:
-          lua_pushstring(L, telemetryItems[qr.quot].text);
+          lua_pushstring(L, telemetryItems[sensorIdx].text);
           break;
         case UNIT_CELLS:
-          if (qr.rem == 0) {
-            luaPushCells(L, telemetrySensor, telemetryItems[qr.quot]);
+          if (subindex == 0) {
+            luaPushCells(L, telemetrySensor, telemetryItems[sensorIdx]);
             break;
           }
           // deliberate no break here to properly return `Cels-` and `Cels+`
@@ -344,16 +348,21 @@ void luaGetValueAndPush(lua_State* L, int src)
       lua_pushinteger(L, (int)0);
     }
   }
-  else if (src == MIXSRC_TX_VOLTAGE) {
+  else if (ref.type == SOURCE_TYPE_TX_VOLTAGE) {
     lua_pushnumber(L, float(value) * 0.1f);
   }
+#if defined(MODULE_BATTERY_SENSOR)
+  else if (ref.type == SOURCE_TYPE_TX_BATTERY) {
+    lua_pushnumber(L, float(value) * (ref.index == 0 ? 0.1f : 0.01f));
+  }
+#endif
   #if defined(GVARS)
-  else if(src >= MIXSRC_FIRST_GVAR && src <= MIXSRC_LAST_GVAR) {
-   if(g_model.gvars[src - MIXSRC_FIRST_GVAR].prec)
-     lua_pushnumber(L, float(value) * 0.1f);    // prec "0.0"
-  else
-     lua_pushinteger(L, value);                 // prec "0.-"
-  } 
+  else if (ref.type == SOURCE_TYPE_GVAR) {
+    if (gvarDataAddress(ref.index)->prec)
+      lua_pushnumber(L, float(value) * 0.1f);    // prec "0.0"
+    else
+      lua_pushinteger(L, value);                 // prec "0.-"
+  }
   #endif
   else {
     lua_pushinteger(L, value);
@@ -361,35 +370,45 @@ void luaGetValueAndPush(lua_State* L, int src)
 }
 
 struct LuaSingleField {
-  uint16_t id;
+  uint32_t id;
   const char* name;
   const char* desc;
 };
 
 const LuaSingleField luaSingleFields[] = {
 #if defined(IMU)
-    {MIXSRC_TILT_X, "tiltx", "Tilt X"},
-    {MIXSRC_TILT_Y, "tilty", "Tilt Y"},
+    {SourceRef_(SOURCE_TYPE_IMU, 0).toUint32(), "tiltx", "Tilt X"},
+    {SourceRef_(SOURCE_TYPE_IMU, 1).toUint32(), "tilty", "Tilt Y"},
+    {SourceRef_(SOURCE_TYPE_IMU, 2).toUint32(), "accl", "Acceleration"},
 #endif
 
 #if defined(LUMINOSITY_SENSOR)
-    {MIXSRC_LIGHT, "light", "Light Sensor"},
+    {SourceRef_(SOURCE_TYPE_LIGHT, 0).toUint32(), "light", "Light Sensor"},
+#endif
+
+#if defined(VOICE_CONTROL_SENSOR)
+    {SourceRef_(SOURCE_TYPE_VOICE, 0).toUint32(), "vgr", "Voice control gear"},
+    {SourceRef_(SOURCE_TYPE_VOICE, 1).toUint32(), "vfl", "Voice control flaps"},
 #endif
 
 #if defined(PCBHORUS)
-    {MIXSRC_SPACEMOUSE_A, "sma", "SpaceMouse A"},
-    {MIXSRC_SPACEMOUSE_B, "smb", "SpaceMouse B"},
-    {MIXSRC_SPACEMOUSE_C, "smc", "SpaceMouse C"},
-    {MIXSRC_SPACEMOUSE_D, "smd", "SpaceMouse D"},
-    {MIXSRC_SPACEMOUSE_E, "sme", "SpaceMouse E"},
-    {MIXSRC_SPACEMOUSE_F, "smf", "SpaceMouse F"},
+    {SourceRef_(SOURCE_TYPE_SPACEMOUSE, 0).toUint32(), "sma", "SpaceMouse A"},
+    {SourceRef_(SOURCE_TYPE_SPACEMOUSE, 1).toUint32(), "smb", "SpaceMouse B"},
+    {SourceRef_(SOURCE_TYPE_SPACEMOUSE, 2).toUint32(), "smc", "SpaceMouse C"},
+    {SourceRef_(SOURCE_TYPE_SPACEMOUSE, 3).toUint32(), "smd", "SpaceMouse D"},
+    {SourceRef_(SOURCE_TYPE_SPACEMOUSE, 4).toUint32(), "sme", "SpaceMouse E"},
+    {SourceRef_(SOURCE_TYPE_SPACEMOUSE, 5).toUint32(), "smf", "SpaceMouse F"},
 #endif
 
-    {MIXSRC_MIN, "min", "MIN"},
-    {MIXSRC_MAX, "max", "MAX"},
+    {SourceRef_(SOURCE_TYPE_MIN, 0).toUint32(), "min", "MIN"},
+    {SourceRef_(SOURCE_TYPE_MAX, 0).toUint32(), "max", "MAX"},
 
-    {MIXSRC_TX_VOLTAGE, "tx-voltage", "Transmitter battery voltage [volts]"},
-    {MIXSRC_TX_TIME, "clock", "RTC clock [minutes from midnight]"},
+    {SourceRef_(SOURCE_TYPE_TX_VOLTAGE, 0).toUint32(), "tx-voltage", "Transmitter battery voltage [volts]"},
+#if defined(MODULE_BATTERY_SENSOR)
+    {SourceRef_(SOURCE_TYPE_TX_BATTERY, 0).toUint32(), "tx-current", "Transmitter battery current [amps]"},
+    {SourceRef_(SOURCE_TYPE_TX_BATTERY, 1).toUint32(), "tx-power", "Transmitter battery power [watts]"},
+#endif
+    {SourceRef_(SOURCE_TYPE_TX_TIME, 0).toUint32(), "clock", "RTC clock [minutes from midnight]"},
 };
 
 // Legacy input names
@@ -397,7 +416,7 @@ const LuaSingleField luaSingleFields[] = {
 #include "lua_inputs.inc"
 
 struct LuaMultipleField {
-  uint16_t id;
+  uint32_t id;
   const char* name;
   const char* desc;
   uint8_t count;
@@ -405,15 +424,15 @@ struct LuaMultipleField {
 
 // The list of Lua fields that have a range of values
 const LuaMultipleField luaMultipleFields[] = {
-    {MIXSRC_FIRST_INPUT, "input", "Input [I%d]", MAX_INPUTS},
-    {MIXSRC_FIRST_LUA, "lua", "Lua mix output %d", MAX_SCRIPTS * MAX_SCRIPT_OUTPUTS},
-    {MIXSRC_FIRST_LOGICAL_SWITCH, "ls", "Logical switch L%d", MAX_LOGICAL_SWITCHES},
-    {MIXSRC_FIRST_TRAINER, "trn", "Trainer input %d", MAX_TRAINER_CHANNELS},
-    {MIXSRC_FIRST_CH, "ch", "Channel CH%d", MAX_OUTPUT_CHANNELS},
-    {MIXSRC_FIRST_GVAR, "gvar", "Global variable %d", MAX_GVARS},
-    {MIXSRC_FIRST_TELEM, "telem", "Telemetry sensor %d", MAX_TELEMETRY_SENSORS},
-    {MIXSRC_FIRST_TIMER, "timer", "Timer %d value [seconds]", MAX_TIMERS},
-    {MIXSRC_FIRST_HELI, "cyc", "Cyclic %d", 3},
+    {SourceRef_(SOURCE_TYPE_INPUT, 0).toUint32(), "input", "Input [I%d]", MAX_INPUTS},
+    {SourceRef_(SOURCE_TYPE_LUA, 0).toUint32(), "lua", "Lua mix output %d", MAX_SCRIPTS * MAX_SCRIPT_OUTPUTS},
+    {SourceRef_(SOURCE_TYPE_LOGICAL_SWITCH, 0).toUint32(), "ls", "Logical switch L%d", MAX_LOGICAL_SWITCHES},
+    {SourceRef_(SOURCE_TYPE_TRAINER, 0).toUint32(), "trn", "Trainer input %d", MAX_TRAINER_CHANNELS},
+    {SourceRef_(SOURCE_TYPE_CHANNEL, 0).toUint32(), "ch", "Channel CH%d", MAX_OUTPUT_CHANNELS},
+    {SourceRef_(SOURCE_TYPE_GVAR, 0).toUint32(), "gvar", "Global variable %d", MAX_GVARS},
+    {SourceRef_(SOURCE_TYPE_TELEMETRY, 0).toUint32(), "telem", "Telemetry sensor %d", MAX_TELEMETRY_SENSORS},
+    {SourceRef_(SOURCE_TYPE_TIMER, 0).toUint32(), "timer", "Timer %d value [seconds]", MAX_TIMERS},
+    {SourceRef_(SOURCE_TYPE_HELI, 0).toUint32(), "cyc", "Cyclic %d", 3},
 };
 
 static bool _searchSingleFieldsByName(const char* name, LuaField& field,
@@ -453,13 +472,14 @@ bool luaFindFieldByName(const char * name, LuaField & field, unsigned int flags)
   if (_searchSingleFieldsByName(name, field, flags, luaSingleFields, DIM(luaSingleFields)))
     return true;
 
+  // Switches by hardware name ('SA', 'SW1', ...) are found in _lua_inputs.
+
   // check switches from 'sa' to 'sz'
-  // TODO: does not work with function switches!
   if (len == 2 && name[0] == 's' && name[1] >= 'a' && name[1] <= 'z') {
     auto c = name[1] - 'a' + 'A';
     auto sw_idx = switchLookupIdx(c);
     if (sw_idx >= 0) {
-      field.id = MIXSRC_FIRST_SWITCH + sw_idx;
+      field.id = SourceRef_(SOURCE_TYPE_SWITCH, sw_idx).toUint32();
       if (flags & FIND_FIELD_DESC) {
         snprintf(field.desc, sizeof(field.desc)-1, "Switch %c", c);
         field.desc[sizeof(field.desc)-1] = '\0';
@@ -469,7 +489,7 @@ bool luaFindFieldByName(const char * name, LuaField & field, unsigned int flags)
       return true;
     }
   }
-  
+
   // search in multiples
   for (unsigned int n=0; n<DIM(luaMultipleFields); ++n) {
     const char * fieldName = luaMultipleFields[n].name;
@@ -515,15 +535,15 @@ bool luaFindFieldByName(const char * name, LuaField & field, unsigned int flags)
       int len = strnlen(sensorName, TELEM_LABEL_LEN);
       if (!strncmp(sensorName, name, len)) {
         if (name[len] == '\0') {
-          field.id = MIXSRC_FIRST_TELEM + 3 * i;
+          field.id = SourceRef_(SOURCE_TYPE_TELEMETRY, 3 * i).toUint32();
           field.desc[0] = '\0';
           return true;
         } else if (name[len] == '-' && name[len + 1] == '\0') {
-          field.id = MIXSRC_FIRST_TELEM + 3 * i + 1;
+          field.id = SourceRef_(SOURCE_TYPE_TELEMETRY, 3 * i + 1).toUint32();
           field.desc[0] = '\0';
           return true;
         } else if (name[len] == '+' && name[len + 1] == '\0') {
-          field.id = MIXSRC_FIRST_TELEM + 3 * i + 2;
+          field.id = SourceRef_(SOURCE_TYPE_TELEMETRY, 3 * i + 2).toUint32();
           field.desc[0] = '\0';
           return true;
         }
@@ -531,10 +551,29 @@ bool luaFindFieldByName(const char * name, LuaField & field, unsigned int flags)
     }
   }
 
+  // Last resort: any switch by its default name, in upper or lower case.
+  // This also finds switches that are not in _lua_inputs, e.g. flex
+  // switches ('FL1'). It is checked last so it never changes what an
+  // existing field name finds.
+  char swName[8];
+  if (len < sizeof(swName)) {
+    for (size_t i = 0; i <= len; i++) swName[i] = toupper(name[i]);
+    auto sw_idx = switchLookupIdx(swName, len);
+    if (sw_idx >= 0) {
+      field.id = SourceRef_(SOURCE_TYPE_SWITCH, (uint16_t)sw_idx).toUint32();
+      if (flags & FIND_FIELD_DESC) {
+        snprintf(field.desc, sizeof(field.desc), "Switch %s", swName);
+      } else {
+        field.desc[0] = '\0';
+      }
+      return true;
+    }
+  }
+
   return false;  // not found
 }
 
-static bool _searchSingleFieldsById(int id, LuaField& field,
+static bool _searchSingleFieldsById(uint32_t id, LuaField& field,
                                 unsigned int flags,
                                 const LuaSingleField* fields, size_t n_fields)
 {
@@ -553,7 +592,7 @@ static bool _searchSingleFieldsById(int id, LuaField& field,
 }
 
 // Return field data for a given field id
-bool luaFindFieldById(int id, LuaField & field, unsigned int flags)
+bool luaFindFieldById(uint32_t id, LuaField & field, unsigned int flags)
 {
   field.id = id;
   field.name[sizeof(field.name) - 1] = '\0';
@@ -562,20 +601,34 @@ bool luaFindFieldById(int id, LuaField & field, unsigned int flags)
   // hardware specific inputs
   if (_searchSingleFieldsById(id, field, flags, _lua_inputs, DIM(_lua_inputs)))
     return true;
-  
+
   // well known single fields
   if (_searchSingleFieldsById(id, field, flags, luaSingleFields, DIM(luaSingleFields)))
     return true;
 
+  // switches that are not in _lua_inputs, e.g. flex switches
+  SourceRef swRef = SourceRef::fromUint32(id);
+  if (swRef.type == SOURCE_TYPE_SWITCH && swRef.flags == 0 &&
+      swRef.index < switchGetMaxAllSwitches()) {
+    const char* swName = switchGetDefaultName(swRef.index);
+    if (swName) {
+      strAppend(field.name, swName, sizeof(field.name) - 1);
+      if (flags & FIND_FIELD_DESC)
+        snprintf(field.desc, sizeof(field.desc), "Switch %s", swName);
+      return true;
+    }
+  }
+
   // search in telemetry for configured sensor
-  if (id >= MIXSRC_FIRST_TELEM && id <= MIXSRC_LAST_TELEM) {
-    int i = (id - MIXSRC_FIRST_TELEM) / 3;
+  SourceRef idRef = SourceRef::fromUint32(id);
+  if (idRef.type == SOURCE_TYPE_TELEMETRY) {
+    int i = idRef.index / 3;
     if (isTelemetryFieldAvailable(i)) {
       char* s = strAppend(field.name, g_model.telemetrySensors[i].label, TELEM_LABEL_LEN);
-      int index = (id - MIXSRC_FIRST_TELEM) % 3;
-      if (index == 1)
+      int subindex = idRef.index % 3;
+      if (subindex == 1)
         strAppend(s, "-");
-      else if (index == 2)
+      else if (subindex == 2)
         strAppend(s, "+");
       return true;
     }
@@ -586,7 +639,7 @@ bool luaFindFieldById(int id, LuaField & field, unsigned int flags)
     int index = id - luaMultipleFields[n].id;
     if (0 <= index && index < luaMultipleFields[n].count) {
       int index2 = 0;
-      if (luaMultipleFields[n].id == MIXSRC_FIRST_TELEM) {
+      if (SourceRef::fromUint32(luaMultipleFields[n].id).type == SOURCE_TYPE_TELEMETRY) {
         index2 = index % 3;
         index /= 3;
       }
@@ -625,11 +678,11 @@ The list of valid sources is available:
  * `id`   (number) field identifier
  * `name` (string) field name
  * `desc` (string) field description
- * `unit` (number) unit identifier [Full list](../appendix/units.html)
+ * `unit` (number) unit identifier, see the Units reference for the full list
 
 @retval nil the requested field was not found
 
-@status current Introduced in 2.0.8, 'unit' field added in 2.2.0, and argument also can be an index number as of 2.6.0
+@status current Introduced in 2.0.8, 'unit' field added in 2.2.0, and argument also can be an index number as of 2.6.0, lower case switch names and flex/voice switches added in 3.0
 */
 static int luaGetFieldInfo(lua_State * L)
 {
@@ -646,8 +699,9 @@ static int luaGetFieldInfo(lua_State * L)
     lua_pushtableinteger(L, "id", field.id);
     lua_pushtablestring(L, "name", field.name);
     lua_pushtablestring(L, "desc", field.desc);
-    if (field.id >= MIXSRC_FIRST_TELEM && field.id <= MIXSRC_LAST_TELEM) {
-      TelemetrySensor & telemetrySensor = g_model.telemetrySensors[(int)((field.id-MIXSRC_FIRST_TELEM)/3)];
+    SourceRef fieldRef = SourceRef::fromUint32(field.id);
+    if (fieldRef.type == SOURCE_TYPE_TELEMETRY) {
+      TelemetrySensor & telemetrySensor = g_model.telemetrySensors[fieldRef.index / 3];
       lua_pushtableinteger(L, "unit", telemetrySensor.unit);
     }
     return 1;
@@ -706,9 +760,9 @@ While `Cels` sensor returns current values of all cells in a table, a `Cels+` or
 */
 static int luaGetValue(lua_State * L)
 {
-  int src = MIXSRC_NONE;
+  SourceRef ref = {};
   if (lua_isnumber(L, 1)) {
-    src = luaL_checkinteger(L, 1);
+    ref = SourceRef::fromUint32(luaL_checkinteger(L, 1));
   }
   else {
     // convert from field name to its id
@@ -716,10 +770,10 @@ static int luaGetValue(lua_State * L)
     LuaField field;
     bool found = luaFindFieldByName(name, field);
     if (found) {
-      src = field.id;
+      ref = SourceRef::fromUint32(field.id);
     }
   }
-  luaGetValueAndPush(L, src);
+  luaGetValueAndPush(L, ref);
   return 1;
 }
 
@@ -776,10 +830,10 @@ While `Cels` sensor returns current values of all cells in a table, a `Cels+` or
 
 static int luaGetSourceValue(lua_State * L)
 {
-  // Get source id
-  int src = MIXSRC_NONE;
+  // Get source ref
+  SourceRef ref = {};
   if (lua_isnumber(L, 1)) {
-    src = luaL_checkinteger(L, 1);
+    ref = SourceRef::fromUint32(luaL_checkinteger(L, 1));
   }
   else {
     // convert from field name to its id
@@ -787,44 +841,45 @@ static int luaGetSourceValue(lua_State * L)
     LuaField field;
     bool found = luaFindFieldByName(name, field);
     if (found) {
-      src = field.id;
+      ref = SourceRef::fromUint32(field.id);
     }
   }
 
   // Get source value. Ignored for GPS, DATETIME, and CELLS
   bool valid = true;
-  getvalue_t value = getValue(src, &valid);
+  getvalue_t value = getValue(ref, &valid);
 
   if (!valid)
   {
     return 0;
   }
 
-  if (src >= MIXSRC_FIRST_TELEM && src <= MIXSRC_LAST_TELEM) {
-    div_t qr = div(src-MIXSRC_FIRST_TELEM, 3);
+  if (ref.type == SOURCE_TYPE_TELEMETRY) {
+    int sensorIdx = ref.index / 3;
+    int subindex = ref.index % 3;
     // telemetry values
-    if (telemetryItems[qr.quot].isAvailable()) {
-      TelemetrySensor & telemetrySensor = g_model.telemetrySensors[qr.quot];
+    if (telemetryItems[sensorIdx].isAvailable()) {
+      TelemetrySensor & telemetrySensor = g_model.telemetrySensors[sensorIdx];
       switch (telemetrySensor.unit) {
         case UNIT_GPS:
-          luaPushLatLon(L, telemetrySensor, telemetryItems[qr.quot]);
+          luaPushLatLon(L, telemetrySensor, telemetryItems[sensorIdx]);
           break;
         case UNIT_DATETIME:
-          luaPushTelemetryDateTime(L, telemetrySensor, telemetryItems[qr.quot]);
+          luaPushTelemetryDateTime(L, telemetrySensor, telemetryItems[sensorIdx]);
           break;
         case UNIT_TEXT:
-          lua_pushstring(L, telemetryItems[qr.quot].text);
+          lua_pushstring(L, telemetryItems[sensorIdx].text);
           break;
         case UNIT_CELLS:
-          if (qr.rem == 0) {
+          if (subindex == 0) {
             // Return nil if there are no cells
-            if (telemetryItems[qr.quot].cells.count == 0) {
+            if (telemetryItems[sensorIdx].cells.count == 0) {
               lua_pushnil(L);
               lua_pushboolean(L, false);
               lua_pushboolean(L, false);
               return 3;
             }
-            luaPushCells(L, telemetrySensor, telemetryItems[qr.quot]);
+            luaPushCells(L, telemetrySensor, telemetryItems[sensorIdx]);
             break;
           }
           // deliberate no break here to properly return `Cels-` and `Cels+`
@@ -835,18 +890,25 @@ static int luaGetSourceValue(lua_State * L)
             lua_pushinteger(L, value);
           break;
       }
-      lua_pushboolean(L, !telemetryItems[qr.quot].isOld());
-      lua_pushboolean(L, telemetryItems[qr.quot].isFresh());
+      lua_pushboolean(L, !telemetryItems[sensorIdx].isOld());
+      lua_pushboolean(L, telemetryItems[sensorIdx].isFresh());
     }
     else { // telemetry is not available
       return 0;
     }
   }
-  else if (src == MIXSRC_TX_VOLTAGE) {
+  else if (ref.type == SOURCE_TYPE_TX_VOLTAGE) {
     lua_pushnumber(L, float(value) * 0.1f);
     lua_pushboolean(L, true);
     lua_pushboolean(L, true);
   }
+#if defined(MODULE_BATTERY_SENSOR)
+  else if (ref.type == SOURCE_TYPE_TX_BATTERY) {
+    lua_pushnumber(L, float(value) * (ref.index == 0 ? 0.1f : 0.01f));
+    lua_pushboolean(L, true);
+    lua_pushboolean(L, true);
+  }
+#endif
   else {
     lua_pushinteger(L, value);
     lua_pushboolean(L, true);
@@ -1206,13 +1268,19 @@ static int luaCrossfireTelemetryPush(lua_State* L)
 
   if (lua_gettop(L) == 0) {
     lua_pushboolean(L, outputTelemetryBuffer.isAvailable());
-  } else if (lua_gettop(L) > TELEMETRY_OUTPUT_BUFFER_SIZE) {
-    lua_pushboolean(L, false);
-    return 1;
   } else if (outputTelemetryBuffer.isAvailable()) {
     uint8_t command = luaL_checkinteger(L, 1);
     luaL_checktype(L, 2, LUA_TTABLE);
-    uint8_t length = luaL_len(L, 2);
+    lua_Integer payloadLen = luaL_len(L, 2);
+
+    // ADDRESS + LENGTH + COMMAND + payload + CRC (2 bytes for COMMAND_ID)
+    lua_Integer frameLen = 3 + payloadLen + (command == COMMAND_ID ? 2 : 1);
+    if (payloadLen < 0 || frameLen > TELEMETRY_OUTPUT_BUFFER_SIZE) {
+      lua_pushboolean(L, false);
+      return 1;
+    }
+
+    uint8_t length = (uint8_t)payloadLen;
 
     outputTelemetryBuffer.pushByte(MODULE_ADDRESS);
 
@@ -1232,6 +1300,7 @@ static int luaCrossfireTelemetryPush(lua_State* L)
     for (int i = 0; i < length; i++) {
       lua_rawgeti(L, 2, i + 1);
       outputTelemetryBuffer.pushByte(luaL_checkinteger(L, -1));
+      lua_pop(L, 1);
     }
 
     // CRC
@@ -1324,19 +1393,17 @@ static int luaGhostTelemetryPush(lua_State * L)
   if (lua_gettop(L) == 0) {
     lua_pushboolean(L, outputTelemetryBuffer.isAvailable());
   }
-  else if (lua_gettop(L) > TELEMETRY_OUTPUT_BUFFER_SIZE ) {
-    lua_pushboolean(L, false);
-    return 1;
-  }
   else if (outputTelemetryBuffer.isAvailable()) {
     uint8_t type = luaL_checkinteger(L, 1);
     luaL_checktype(L, 2, LUA_TTABLE);
-    uint8_t length = luaL_len(L, 2);              // payload length
+    lua_Integer payloadLen = luaL_len(L, 2);      // payload length
 
-    if( length > 10 ) {                           // max 10B payload
+    if (payloadLen < 0 || payloadLen > 10) {      // max 10B payload
       lua_pushboolean(L, false);
       return 1;
     }
+
+    uint8_t length = (uint8_t)payloadLen;
 
     // Ghost frames are fixed 14B:
     // address(1B) + len (1B) + type(1B) + payload(10B) + crc(1B)
@@ -1346,6 +1413,7 @@ static int luaGhostTelemetryPush(lua_State * L)
     for (; i < length; i++) {                     // data, max 10B
       lua_rawgeti(L, 2, i + 1);
       outputTelemetryBuffer.pushByte(luaL_checkinteger(L, -1));
+      lua_pop(L, 1);
     }
     for (; i < 10; i++) {                         // fill zeroes to frame size
       outputTelemetryBuffer.pushByte(0);
@@ -1441,13 +1509,13 @@ is not specified (or contains invalid value), then the current flight mode data 
 static int luaGetFlightMode(lua_State * L)
 {
   int mode = luaL_optinteger(L, 1, -1);
-  if (mode < 0 || mode >= MAX_FLIGHT_MODES) {
+  if (mode < 0 || mode >= getFlightModeCount()) {
     mode = mixerCurrentFlightMode;
   }
   lua_pushinteger(L, mode);
-  char name[sizeof(g_model.flightModeData[0].name)+1];
-  strncpy(name, g_model.flightModeData[mode].name, sizeof(g_model.flightModeData[0].name));
-  name[sizeof(g_model.flightModeData[0].name)] = '\0';
+  char name[sizeof(FlightModeData::name)+1];
+  strncpy(name, flightModeAddress(mode)->name, sizeof(FlightModeData::name));
+  name[sizeof(FlightModeData::name)] = '\0';
   lua_pushstring(L, name);
   return 2;
 }
@@ -1458,8 +1526,8 @@ static int luaGetFlightMode(lua_State * L)
 Play a file from the SD card
 
 @param filename (string) full path to wav file (i.e. "/SOUNDS/en/system/tada.wav")
-Introduced in 2.1.0: If you use a relative path, the current language is appended
-to the path (example: for English language: `/SOUNDS/en` is appended)
+Introduced in 2.1.0: If you use a relative path, the current language is prepended
+to the path (example: for English language: `/SOUNDS/en` is prepended)
 
 @param volume (number):
  - (1..5) override radio settings Wav volume for the duration of file
@@ -1472,7 +1540,7 @@ to the path (example: for English language: `/SOUNDS/en` is appended)
 // targets: BW, COLOR
 //
 // EXAMPLES:
-// playFile("armed.wav", 5) -- play file armed.wav, use Wav volume 2
+// playFile("armed.wav", 5) -- play file armed.wav, use Wav volume 5
 // playFile("armed.wav", 1) -- play file armed.wav, use Wav volume 1
 // playFile("armed.wav")		-- play file armed.wav, use radio settings Wav volume
 */
@@ -1484,17 +1552,21 @@ static int luaPlayFile(lua_State * L)
   if(volume != USE_SETTINGS_VOLUME)
     volume = limit(-2, volume-3, 2);  // (rescale 1..5) to internal format and limit to (-2..2)
 
+  char file[AUDIO_FILENAME_MAXLEN+1];
   if (filename[0] != '/') {
     // relative sound file path - use current language dir for absolute path
-    char file[AUDIO_FILENAME_MAXLEN+1];
     char * str = getAudioPath(file);
     strncpy(str, filename, AUDIO_FILENAME_MAXLEN - (str-file));
     file[AUDIO_FILENAME_MAXLEN] = 0;
-    audioQueue.playFile(file, 0, 0, volume);
   }
   else {
-    audioQueue.playFile(filename, 0, 0, volume);
+    strncpy(file, filename, AUDIO_FILENAME_MAXLEN);
+    file[AUDIO_FILENAME_MAXLEN] = 0;
   }
+  // resolve to an absolute path (works on exFAT)
+  char norm[AUDIO_FILENAME_MAXLEN+1];
+  etxNormalizePath(file, norm, sizeof(norm));
+  audioQueue.playFile(norm, 0, 0, volume);
   return 0;
 }
 
@@ -1505,7 +1577,7 @@ Play a numerical value (text to speech)
 
 @param value (number) number to play. Value is interpreted as integer.
 
-@param unit (number) unit identifier [Full list]((../appendix/units.html))
+@param unit (number) unit identifier, see the Units reference for the full list
 
 @param attributes (unsigned number) possible values:
  * `0 or not present` plays integral part of the number (for a number 123 it plays 123)
@@ -1634,21 +1706,17 @@ static int luaPlayTone(lua_State * L)
 }
 
 /*luadoc
-@name screenshot
+@function screenshot()
 
-@description Takes a screenshot, which is saved to the SCREENSHOTS folder on the radio SD card.
+Takes a screenshot, which is saved to the SCREENSHOTS folder on the radio SD card.
 
-@syntax screenshot()
+@retval none
 
-@return none
-
-@notes This command is currently not rate limited, so repeated frequent calls will slow down the UI and can even freeze the entire radio, so should be used with care. 
-
-@target [BW]
-@target [GS]
-@target [COLOR]
+@notice This command is currently not rate limited, so repeated frequent calls will slow down the UI and can even freeze the entire radio, so should be used with care.
 
 @status current Introduced in 2.11
+
+// targets: BW, GS, COLOR
 */
 static int luaScreenshot(lua_State * L)
 {
@@ -1786,6 +1854,40 @@ static int luaGetGeneralSettings(lua_State * L)
 #endif
   lua_pushtablestring(L, "voice", currentLanguagePack->id);
   lua_pushtableinteger(L, "gtimer", g_eeGeneral.globalTimer);
+  return 1;
+}
+
+/*luadoc
+@function getTouchEnabled()
+
+Return whether the firmware currently accepts touch input.
+
+This reflects the two firmware gates used by the touch input path: the
+backlight must be on and the Disable touch special function must be inactive.
+While the backlight is off, a touch still wakes the screen, but the touch
+itself is not passed on as input.
+
+@retval boolean `true` when touch input is enabled, `false` when it is disabled
+@retval nil the radio has no touch screen
+
+@status current Introduced in 3.0
+*/
+static int luaGetTouchEnabled(lua_State * L)
+{
+#if defined(HARDWARE_TOUCH)
+#if !defined(SIMU) && defined(TP_GT911)
+  // touch panel is optional on some boards (e.g. X10 / X12S)
+  if (!HAS_TOUCH_PANEL()) {
+    lua_pushnil(L);
+    return 1;
+  }
+#endif
+  const bool enabled =
+      isBacklightEnabled() && !isFunctionActive(FUNCTION_DISABLE_TOUCH);
+  lua_pushboolean(L, enabled);
+#else
+  lua_pushnil(L);
+#endif
   return 1;
 }
 
@@ -2005,7 +2107,7 @@ static int luaDefaultStick(lua_State * L)
 
 @param value fed to the sensor
 
-@param unit unit of the sensor [Full list](../../appendix/units.html)
+@param unit unit of the sensor, see the Units reference for the full list
 
 @param precision the precision of the sensor
  * `0 or not present` no decimal precision.
@@ -2030,6 +2132,7 @@ static int luaSetTelemetryValue(lua_State * L)
   int32_t value = luaL_checkinteger(L, 4);
   uint32_t unit = luaL_optinteger(L, 5, 0);
   uint32_t prec = luaL_optinteger(L, 6, 0);
+  if (unit > UNIT_TEXT) unit = UNIT_RAW;  // not a storable sensor unit
 
   char name_buf[TELEM_LABEL_LEN]; // 4
   const char* name = luaL_optstring(L, 7, NULL);
@@ -2241,6 +2344,27 @@ static int luaGetAvailableMemory(lua_State * L)
 }
 
 /*luadoc
+@function getCpuLoad()
+
+Get the CPU load: the share of time the processor was not running the idle task.
+
+@retval load (number) a value from 0 to 100 (percent), averaged over the last 500 ms or more (since the previous update); nil in the simulator
+
+@notice Interrupts are counted against the task they interrupt, so interrupts that occur while the CPU is idle count as idle time.
+
+@status current Introduced in 3.0.0
+*/
+static int luaGetCpuLoad(lua_State * L)
+{
+  int load = task_get_cpu_load();
+  if (load < 0)
+    lua_pushnil(L);
+  else
+    lua_pushinteger(L, load);
+  return 1;
+}
+
+/*luadoc
 @function resetGlobalTimer([type])
 
  Resets the radio global timer to 0.
@@ -2291,7 +2415,7 @@ This function reads/writes the Multi protocol buffer to interact with a protocol
 
 @status current Introduced in 2.3.2
 */
-#if defined(MULTIMODULE)
+#if defined(HAS_MULTI_BUFFER)
 uint8_t * Multi_Buffer = nullptr;
 
 static int luaMultiBuffer(lua_State * L)
@@ -2408,6 +2532,13 @@ static int luaSerialRead(lua_State * L)
 }
 
 #if defined(SWSERIALPOWER) && !defined(SIMU)
+// Only ports with a switchable power rail can report or change power state
+static bool luaSerialHasPowerCtrl(uint8_t port_nr)
+{
+  auto port = serialGetPort(port_nr);
+  return port && port->set_pwr;
+}
+
 /*luadoc
 @function serialGetPower(port_nr)
 
@@ -2426,22 +2557,10 @@ static int luaSerialGetPower(lua_State* L)
 {
   uint8_t port_nr = luaL_checkinteger(L, 1) & 0x3;
 
-  #if defined(AUX_SERIAL)
-    if (port_nr == SP_AUX1)
-    {
-      bool res = serialGetPower(SP_AUX1);
-      lua_pushboolean(L, res);
-      return 1;
-    }
-  #endif
-  #if defined(AUX2_SERIAL)
-    if (port_nr == SP_AUX2)
-    {
-      bool res = serialGetPower(SP_AUX2);
-      lua_pushboolean(L, res);
-      return 1;
-    }
-  #endif
+  if (luaSerialHasPowerCtrl(port_nr)) {
+    lua_pushboolean(L, serialGetPower(port_nr));
+    return 1;
+  }
   return 0;
 }
 
@@ -2465,24 +2584,10 @@ static int luaSerialSetPower(lua_State* L)
   uint8_t port_nr = luaL_checkinteger(L, 1) & 0x3;
   uint8_t value = luaL_checkinteger(L, 2) & 0x3;
 
-  if (value < 2)
-  {
-  #if defined(AUX_SERIAL)
-    if (port_nr == SP_AUX1)
-    {
-      serialSetPower(SP_AUX1, value);
-      lua_pushboolean(L, true);
-      return 1;
-    }
-  #endif
-  #if defined(AUX2_SERIAL)
-    if (port_nr == SP_AUX2)
-    {
-      serialSetPower(SP_AUX2, value);
-      lua_pushboolean(L, true);
-      return 1;
-    }
-  #endif
+  if (value < 2 && luaSerialHasPowerCtrl(port_nr)) {
+    serialSetPower(port_nr, value);
+    lua_pushboolean(L, true);
+    return 1;
   }
   lua_pushboolean(L, false);
   return 1;
@@ -2594,7 +2699,7 @@ static int luaGetLogicalSwitchValue(lua_State * L)
   int id = luaL_checkinteger(L, 1);
 
   if (id >= 0 && id < MAX_LOGICAL_SWITCHES)
-    lua_pushboolean(L, getSwitch(SWSRC_FIRST_LOGICAL_SWITCH + id));
+    lua_pushboolean(L, getSwitch(SwitchRef_(SWITCH_TYPE_LOGICAL, (uint16_t)id)));
   else
     lua_pushnil(L);
   return 1;
@@ -2604,7 +2709,9 @@ static int luaGetLogicalSwitchValue(lua_State * L)
 /*luadoc
 @function getSwitchInfo(sourceIndex)
 
-@param sourceIndex: integer identifying a value source as returned by `getSourceIndex(sourceName)` or the `id` field in the table returned by `getFieldInfo`.
+@param sourceIndex: integer identifying a switch source, e.g. `MIXSRC_SA`, `getSourceIndex("SA")` or the `id` field in the table returned by `getFieldInfo("sa")`. This is not a switch position index as returned by `getSwitchIndex()`.
+
+@retval nil sourceIndex is not a switch source
 
 @retval table information about requested field, table elements:
 * `type`   (number) field identifier
@@ -2616,24 +2723,27 @@ static int luaGetLogicalSwitchValue(lua_State * L)
 * `isCustomisableSwitch`   (boolean) field identifier
 return true if switch is a customisable switch
 
-* `name` (string) switch name
+* `name` (string) switch name as shown on the radio, including a custom name. Use `getFieldInfo(sourceIndex).name` for the default name.
 
-@status current Introduced in 2.12
+@status current Introduced in 2.12, name fixed and retval nil added in 3.0
 */
 
 static int luaGetSwitchInfo(lua_State * L)
 {
-  swsrc_t idx = luaL_checkinteger(L, 1) - MIXSRC_FIRST_SWITCH;
-  if (idx < SWSRC_COUNT && isSwitchAvailable(idx, ModelCustomFunctionsContext)) {
+  // the id is a switch source (a physical switch), not a switch position
+  SourceRef srcRef = SourceRef::fromUint32(luaL_checkinteger(L, 1));
+  if (srcRef.type == SOURCE_TYPE_SWITCH &&
+      srcRef.index < switchGetMaxAllSwitches()) {
+    uint16_t idx = srcRef.index;
     lua_newtable(L);
-    char* name = getSwitchPositionName(idx);
+    char name[LEN_SWITCH_NAME + 1];
+    getSwitchName(name, idx);
     lua_pushtableinteger(L, "type", g_model.getSwitchType(idx));
     lua_pushtableboolean(L, "isCustomisableSwitch", switchIsCustomSwitch(idx));
     lua_pushtablestring(L, "name", name);
+    return 1;
   }
-  else
-    lua_pushnil(L);
-
+  lua_pushnil(L);
   return 1;
 }
 
@@ -2652,10 +2762,10 @@ to the fields in the table returned by `model.getLogicalSwitch(switch)` identify
 static int luaGetSwitchIndex(lua_State * L)
 {
   const char * name = luaL_checkstring(L, 1);
-  swsrc_t idx = getSwitchIndex(name, true);
+  uint32_t packed = getSwitchIndex(name, true);
 
-  if (idx != SWSRC_INVERT)
-    lua_pushinteger(L, idx);
+  if (packed != 0)
+    lua_pushinteger(L, packed);
   else
     lua_pushnil(L);
 
@@ -2675,9 +2785,9 @@ static int luaGetSwitchIndex(lua_State * L)
 
 static int luaGetSwitchName(lua_State * L)
 {
-  swsrc_t idx = luaL_checkinteger(L, 1);
-  if (idx > -SWSRC_COUNT && idx < SWSRC_COUNT && isSwitchAvailable(idx, ModelCustomFunctionsContext)) {
-    char* name = getSwitchPositionName(idx);
+  SwitchRef ref = SwitchRef::fromUint32(luaL_checkinteger(L, 1));
+  if (!ref.isNone() && isSwitchAvailable(ref, ModelCustomFunctionsContext)) {
+    char* name = getSwitchPositionName(ref);
     lua_pushstring(L, name);
   }
   else
@@ -2698,9 +2808,9 @@ static int luaGetSwitchName(lua_State * L)
 
 static int luaGetSwitchValue(lua_State * L)
 {
-  swsrc_t idx = luaL_checkinteger(L, 1);
-  if (idx > -SWSRC_COUNT && idx < SWSRC_COUNT && isSwitchAvailable(idx, ModelCustomFunctionsContext))
-    lua_pushboolean(L, getSwitch(idx));
+  SwitchRef ref = SwitchRef::fromUint32(luaL_checkinteger(L, 1));
+  if (!ref.isNone() && isSwitchAvailable(ref, ModelCustomFunctionsContext))
+    lua_pushboolean(L, getSwitch(ref));
   else
     lua_pushnil(L);
   return 1;
@@ -2718,44 +2828,89 @@ This is an iterator function over switch positions. `for switchIndex, switchName
 @status current Introduced in 2.6
 */
 
+// Switch type iteration table (must match getSwitchIndex order)
+struct SwitchTypeRange { uint8_t type; uint16_t count; };
+static SwitchTypeRange luaSwitchTypes[] = {
+  { SWITCH_TYPE_SWITCH,         0 }, // count filled at runtime
+  { SWITCH_TYPE_MULTIPOS,       MAX_XPOTS_POSITIONS },
+  { SWITCH_TYPE_TRIM,           (uint16_t)(2 * MAX_TRIMS) },
+  { SWITCH_TYPE_LOGICAL,        MAX_LOGICAL_SWITCHES },
+  { SWITCH_TYPE_ON,             1 },
+  { SWITCH_TYPE_ONE,            1 },
+  { SWITCH_TYPE_FLIGHT_MODE,    MAX_FLIGHT_MODES },
+  { SWITCH_TYPE_TELEMETRY,      1 },
+  { SWITCH_TYPE_SENSOR,         MAX_TELEMETRY_SENSORS },
+  { SWITCH_TYPE_RADIO_ACTIVITY, 1 },
+  { SWITCH_TYPE_TRAINER,        1 },
+};
+
 static int luaNextSwitch(lua_State * L)
 {
-  swsrc_t last = luaL_checkinteger(L, 1);
-  swsrc_t idx = luaL_checkinteger(L, 2);
+  uint32_t last = luaL_checkinteger(L, 1);
+  uint32_t packed = luaL_checkinteger(L, 2);
 
-  while (++idx <= last) {
-    if (isSwitchAvailable(idx, ModelCustomFunctionsContext)) {
-      char* name = getSwitchPositionName(idx);
-      lua_pushinteger(L, idx);
-      lua_pushstring(L, name);
-      return 2;
+  // Ensure runtime counts are up to date
+  luaSwitchTypes[0].count = switchGetMaxAllSwitches() * 3;
+  luaSwitchTypes[6].count = getFlightModeCount();  // SWITCH_TYPE_FLIGHT_MODE
+
+  SwitchRef cur = SwitchRef::fromUint32(packed);
+
+  // Find starting position
+  unsigned startType = 0;
+  uint16_t startIdx = 0;
+  bool found = false;
+  for (unsigned t = 0; t < DIM(luaSwitchTypes); t++) {
+    if (luaSwitchTypes[t].type == cur.type) {
+      startType = t;
+      startIdx = cur.index + 1;
+      found = true;
+      break;
+    }
+  }
+  if (!found) {
+    startType = 0;
+    startIdx = 0;
+  }
+
+  for (unsigned t = startType; t < DIM(luaSwitchTypes); t++) {
+    auto& tr = luaSwitchTypes[t];
+    uint16_t begin = (t == startType) ? startIdx : 0;
+
+    for (uint16_t i = begin; i < tr.count; i++) {
+      SwitchRef ref = SwitchRef_(tr.type, i);
+      uint32_t p = ref.toUint32();
+      if (p > last) goto done;
+      if (isSwitchAvailable(ref, ModelCustomFunctionsContext)) {
+        char* name = getSwitchPositionName(ref);
+        lua_pushinteger(L, p);
+        lua_pushstring(L, name);
+        return 2;
+      }
     }
   }
 
+done:
   lua_pushnil(L);
   return 1;
 }
 
 static int luaSwitches(lua_State * L)
 {
-  swsrc_t first;
-  swsrc_t last;
+  // Default: iterate all switch types
+  // first = SWITCH_TYPE_NONE (before first valid), last = TRAINER (last type)
+  uint32_t first = SwitchRef_(SWITCH_TYPE_SWITCH, 0).toUint32() - 1;
+  uint32_t last = SwitchRef_(SWITCH_TYPE_TRAINER, 0).toUint32();
 
   if (lua_isnumber(L, 1)) {
-    first = luaL_checkinteger(L, 1) - 1;
-    if (first < SWSRC_FIRST - 1)
-      first = SWSRC_FIRST - 1;
-  } else
-    first = SWSRC_FIRST - 1;
-
+    uint32_t userFirst = luaL_checkinteger(L, 1);
+    if (userFirst > 0) first = userFirst - 1;
+  }
   if (lua_isnumber(L, 2)) {
     last = luaL_checkinteger(L, 2);
-    if (last > SWSRC_LAST)
-      last = SWSRC_LAST;
-  } else
-    last = SWSRC_LAST;
+  }
 
-  lua_pushcfunction(L, luaNextSwitch);  lua_pushinteger(L, last);
+  lua_pushcfunction(L, luaNextSwitch);
+  lua_pushinteger(L, last);
   lua_pushinteger(L, first);
   return 3;
 }
@@ -2776,10 +2931,10 @@ This function is rather time consuming, and should not be used repeatedly in a s
 static int luaGetSourceIndex(lua_State* const L)
 {
   const char* const name = luaL_checkstring(L, 1);
-  mixsrc_t idx = getSourceIndex(name, true);
+  uint32_t packed = getSourceIndex(name, true);
 
-  if (idx >= 0)
-    lua_pushinteger(L, idx);
+  if (packed != 0)
+    lua_pushinteger(L, packed);
   else
     lua_pushnil(L);
 
@@ -2800,10 +2955,10 @@ static int luaGetSourceIndex(lua_State* const L)
 
 static int luaGetSourceName(lua_State * L)
 {
-  mixsrc_t idx = luaL_checkinteger(L, 1);
-  if (idx <= MIXSRC_LAST_TELEM && isSourceAvailable(idx)) {
+  SourceRef ref = SourceRef::fromUint32(luaL_checkinteger(L, 1));
+  if (!ref.isNone() && isSourceAvailable(ref)) {
     char srcName[maxSourceNameLength];
-    getSourceString(srcName, idx);
+    getSourceString(srcName, ref);
     lua_pushstring(L, srcName);
   } else {
     lua_pushnil(L);
@@ -2823,41 +2978,105 @@ This is an iterator function over value sources. `for sourceIndex, sourceName in
 @status current Introduced in 2.6
 */
 
+// Source type iteration table (must match getSourceIndex order)
+struct SourceTypeRange { uint8_t type; uint16_t count; };
+static const SourceTypeRange luaSourceTypes[] = {
+  { SOURCE_TYPE_INPUT,          MAX_INPUTS },
+#if defined(LUA_INPUTS)
+  { SOURCE_TYPE_LUA,            (uint16_t)(MAX_SCRIPTS * MAX_SCRIPT_OUTPUTS) },
+#endif
+  { SOURCE_TYPE_STICK,          MAX_STICKS },
+  { SOURCE_TYPE_POT,            MAX_POTS },
+#if defined(IMU)
+  { SOURCE_TYPE_IMU,            2 },
+#endif
+#if defined(PCBHORUS)
+  { SOURCE_TYPE_SPACEMOUSE,     6 },
+#endif
+  { SOURCE_TYPE_MIN,            1 },
+  { SOURCE_TYPE_MAX,            1 },
+#if defined(LUMINOSITY_SENSOR)
+  { SOURCE_TYPE_LIGHT,          1 },
+#endif
+  { SOURCE_TYPE_HELI,           3 },
+  { SOURCE_TYPE_TRIM,           MAX_TRIMS },
+  { SOURCE_TYPE_SWITCH,         MAX_SWITCHES },
+#if defined(FUNCTION_SWITCHES)
+  { SOURCE_TYPE_CUSTOM_SWITCH_GROUP, NUM_FUNCTIONS_GROUPS },
+#endif
+  { SOURCE_TYPE_LOGICAL_SWITCH, MAX_LOGICAL_SWITCHES },
+  { SOURCE_TYPE_TRAINER,        MAX_TRAINER_CHANNELS },
+  { SOURCE_TYPE_CHANNEL,        MAX_OUTPUT_CHANNELS },
+  { SOURCE_TYPE_GVAR,           MAX_GVARS },
+  { SOURCE_TYPE_TX_VOLTAGE,     1 },
+  { SOURCE_TYPE_TX_TIME,        1 },
+  { SOURCE_TYPE_TX_GPS,         1 },
+  { SOURCE_TYPE_TIMER,          MAX_TIMERS },
+  { SOURCE_TYPE_TELEMETRY,      (uint16_t)(3 * MAX_TELEMETRY_SENSORS) },
+};
+
 static int luaNextSource(lua_State * L)
 {
-  mixsrc_t last = luaL_checkinteger(L, 1);
-  mixsrc_t idx = luaL_checkinteger(L, 2);
+  uint32_t last = luaL_checkinteger(L, 1);
+  uint32_t packed = luaL_checkinteger(L, 2);
 
-  while (++idx <= last) {
-    if (isSourceAvailable(idx)) {
-      char srcName[maxSourceNameLength];
-      getSourceString(srcName, idx);
-      lua_pushinteger(L, idx);
-      lua_pushstring(L, srcName);
-      return 2;
+  SourceRef cur = SourceRef::fromUint32(packed);
+
+  // Find starting position in type table
+  unsigned startType = 0;
+  uint16_t startIdx = 0;
+  bool found = false;
+  for (unsigned t = 0; t < DIM(luaSourceTypes); t++) {
+    if (luaSourceTypes[t].type == cur.type) {
+      startType = t;
+      startIdx = cur.index + 1;
+      found = true;
+      break;
+    }
+  }
+  if (!found) {
+    // cur.type not in table (e.g. SOURCE_TYPE_NONE) — start from beginning
+    startType = 0;
+    startIdx = 0;
+  }
+
+  for (unsigned t = startType; t < DIM(luaSourceTypes); t++) {
+    auto& tr = luaSourceTypes[t];
+    uint16_t begin = (t == startType) ? startIdx : 0;
+
+    for (uint16_t i = begin; i < tr.count; i++) {
+      SourceRef ref = SourceRef_(tr.type, i);
+      uint32_t p = ref.toUint32();
+      if (p > last) goto done;
+      if (isSourceAvailable(ref)) {
+        char srcName[maxSourceNameLength];
+        getSourceString(srcName, ref);
+        lua_pushinteger(L, p);
+        lua_pushstring(L, srcName);
+        return 2;
+      }
     }
   }
 
+done:
   lua_pushnil(L);
   return 1;
 }
 
 static int luaSources(lua_State * L)
 {
-  mixsrc_t first;
-  mixsrc_t last;
+  // Default: iterate all source types (INPUT through TELEMETRY)
+  uint32_t first = SourceRef_(SOURCE_TYPE_INPUT, 0).toUint32() - 1;
+  uint32_t last = SourceRef_(SOURCE_TYPE_TELEMETRY, 3 * MAX_TELEMETRY_SENSORS - 1).toUint32();
 
-  if (lua_isnumber(L, 1))
-    first = luaL_checkinteger(L, 1) - 1;
-  else
-    first = MIXSRC_NONE - 1;
+  if (lua_isnumber(L, 1)) {
+    uint32_t userFirst = luaL_checkinteger(L, 1);
+    if (userFirst > 0) first = userFirst - 1;
+  }
 
   if (lua_isnumber(L, 2)) {
     last = luaL_checkinteger(L, 2);
-    if (last > INPUTSRC_LAST)
-      last = INPUTSRC_LAST;
-  } else
-    last = INPUTSRC_LAST;
+  }
 
   lua_pushcfunction(L, luaNextSource);
   lua_pushinteger(L, last);
@@ -2915,17 +3134,26 @@ static int luaGetTrainerStatus(lua_State * L)
 
 #if (BLING_LED_STRIP_LENGTH > 0) || (CFS_LED_STRIP_LENGTH > 0)
 /*luadoc
-@function setRGBLedColor(id, rvalue, bvalue, cvalue)
+@function setRGBLedColor(id, rvalue, gvalue, bvalue)
 
-@param id: integer identifying a led in the led chain
+Set the color of a LED, the change is visible after applyRGBLedColors()
 
-@param rvalue: interger, value of red channel
+@param id: integer LED index, 0 to LED_STRIP_LENGTH - 1.
+  Indexes 0 to BLING_LED_STRIP_LENGTH - 1 are the decorative ('bling') LEDs.
+  The remaining indexes are the custom switch LEDs, which can only be set
+  while that custom switch is set to NONE (use setCFSLedColor() for the
+  others). Scripts that only want the decorative LEDs, and still run on older
+  firmware, can loop to `(BLING_LED_STRIP_LENGTH or LED_STRIP_LENGTH) - 1`.
+  See getRGBLedInfo() for how the LEDs are grouped.
 
-@param gvalue: interger, value of green channel
+@param rvalue: integer, value of red channel
 
-@param bvalue: interger, value of blue channel
+@param gvalue: integer, value of green channel
 
-@retval: true if LED index is valid, false otherwise
+@param bvalue: integer, value of blue channel
+
+@retval: true if the LED was set, false if the index is out of range or the
+  LED belongs to a custom switch that is in use
 
 @status current Introduced in 2.10
 */
@@ -2952,12 +3180,14 @@ static int luaSetRgbLedColor(lua_State * L)
   }
   id -= BLING_LED_STRIP_LENGTH;
 #endif
-  uint8_t swIdx = switchGetSwitchFromCustomIdx(id / CFS_LEDS_PER_SWITCH);
-  if (g_model.getSwitchType(swIdx) != SWITCH_NONE) {
+  uint8_t cfsIdx = id / CFS_LEDS_PER_SWITCH;
+  uint8_t swIdx = switchGetSwitchFromCustomIdx(cfsIdx);
+  if (swIdx >= switchGetMaxSwitches() ||
+      g_model.getSwitchType(swIdx) != SWITCH_NONE) {
     lua_pushboolean(L, false);
     return 1;
   }
-  rgbSetLedColor(id + CFS_LED_STRIP_START, r, g, b);
+  rgbSetLedColor(fsLedFirstIndex(cfsIdx) + id % CFS_LEDS_PER_SWITCH, r, g, b);
 #else
   rgbSetLedColor(id + BLING_LED_STRIP_START, r, g, b);
 #endif
@@ -3033,6 +3263,73 @@ static int luaSetCFSLedColor(lua_State * L)
 static int luaApplyRGBLedColors(lua_State * L)
 {
   rgbLedColorApply();
+  return 1;
+}
+
+struct LuaLedGroup {
+  const char* name;
+  uint8_t first;
+  uint8_t count;
+  int16_t startAngle;
+  int8_t direction;  // 0 when the group is not a ring
+};
+
+#include "lua_leds.inc"
+
+/*luadoc
+@function getRGBLedInfo()
+
+Describe the LEDs that setRGBLedColor() can address
+
+@retval table with the following fields:
+ * `length` (number) total number of LEDs, same as LED_STRIP_LENGTH
+ * `bling` (number) number of decorative LEDs, same as BLING_LED_STRIP_LENGTH.
+   They use indexes 0 to `bling` - 1
+ * `cfs` (table) custom switch LEDs, only present if the radio has them:
+   * `first` (number) index of the first custom switch LED
+   * `count` (number) number of custom switch LEDs
+   * `perSwitch` (number) number of LEDs for each custom switch
+ * `groups` (table) groups of decorative LEDs indexed by name
+   (e.g. `gimbal_left`, `gimbal_right`), empty if none are known. Each group has:
+   * `first` (number) index of the first LED of the group
+   * `count` (number) number of LEDs in the group
+   * `startAngle` (number) only for an evenly spaced ring, angle of the
+     first LED in degrees (0 = right, 90 = up)
+   * `direction` (number) only for an evenly spaced ring, 1 if the following
+     LEDs go counter clockwise, -1 if they go clockwise
+
+@status current Introduced in 3.0.0
+*/
+static int luaGetRGBLedInfo(lua_State * L)
+{
+  lua_newtable(L);
+  lua_pushtableinteger(L, "length", BLING_LED_STRIP_LENGTH + CFS_LED_STRIP_LENGTH);
+  lua_pushtableinteger(L, "bling", BLING_LED_STRIP_LENGTH);
+
+#if CFS_LED_STRIP_LENGTH > 0
+  lua_pushstring(L, "cfs");
+  lua_newtable(L);
+  lua_pushtableinteger(L, "first", BLING_LED_STRIP_LENGTH);
+  lua_pushtableinteger(L, "count", CFS_LED_STRIP_LENGTH);
+  lua_pushtableinteger(L, "perSwitch", CFS_LEDS_PER_SWITCH);
+  lua_settable(L, -3);
+#endif
+
+  lua_pushstring(L, "groups");
+  lua_newtable(L);
+  for (const LuaLedGroup* group = luaLedGroups; group->name; group++) {
+    lua_pushstring(L, group->name);
+    lua_newtable(L);
+    lua_pushtableinteger(L, "first", group->first);
+    lua_pushtableinteger(L, "count", group->count);
+    if (group->direction) {
+      lua_pushtableinteger(L, "startAngle", group->startAngle);
+      lua_pushtableinteger(L, "direction", group->direction);
+    }
+    lua_settable(L, -3);
+  }
+  lua_settable(L, -3);
+
   return 1;
 }
 #endif
@@ -3130,6 +3427,7 @@ LROT_BEGIN(etxlib, NULL, 0)
 #endif
   LROT_FUNCENTRY( getVersion, luaGetVersion )
   LROT_FUNCENTRY( getGeneralSettings, luaGetGeneralSettings )
+  LROT_FUNCENTRY( getTouchEnabled, luaGetTouchEnabled )
   LROT_FUNCENTRY( getGlobalTimer, luaGetGlobalTimer )
   LROT_FUNCENTRY( getRotEncSpeed, luaGetRotEncSpeed )
   LROT_FUNCENTRY( getRotEncMode, luaGetRotEncMode )
@@ -3161,6 +3459,7 @@ LROT_BEGIN(etxlib, NULL, 0)
   LROT_FUNCENTRY( loadScript, luaLoadScript )
   LROT_FUNCENTRY( getUsage, luaGetUsage )
   LROT_FUNCENTRY( getAvailableMemory, luaGetAvailableMemory )
+  LROT_FUNCENTRY( getCpuLoad, luaGetCpuLoad )
   LROT_FUNCENTRY( resetGlobalTimer, luaResetGlobalTimer )
 #if LCD_DEPTH > 1 && !defined(COLORLCD)
   LROT_FUNCENTRY( GREY, luaGrey )
@@ -3179,7 +3478,7 @@ LROT_BEGIN(etxlib, NULL, 0)
   LROT_FUNCENTRY( ghostTelemetryPop, luaGhostTelemetryPop )
   LROT_FUNCENTRY( ghostTelemetryPush, luaGhostTelemetryPush )
 #endif
-#if defined(MULTIMODULE)
+#if defined(HAS_MULTI_BUFFER)
   LROT_FUNCENTRY( multiBuffer, luaMultiBuffer )
 #endif
   LROT_FUNCENTRY( setSerialBaudrate, luaSetSerialBaudrate )
@@ -3206,6 +3505,7 @@ LROT_BEGIN(etxlib, NULL, 0)
 #if (BLING_LED_STRIP_LENGTH > 0) || (CFS_LED_STRIP_LENGTH > 0)
   LROT_FUNCENTRY( setRGBLedColor, luaSetRgbLedColor )
   LROT_FUNCENTRY( applyRGBLedColors, luaApplyRGBLedColors )
+  LROT_FUNCENTRY( getRGBLedInfo, luaGetRGBLedInfo )
 #endif
 #if (CFS_LED_STRIP_LENGTH > 0)
   LROT_FUNCENTRY( setCFSLedColor, luaSetCFSLedColor )
@@ -3249,12 +3549,12 @@ LROT_BEGIN(etxcst, NULL, 0)
   LROT_NUMENTRY( VALUE, INPUT_TYPE_VALUE )
   LROT_NUMENTRY( SOURCE, INPUT_TYPE_SOURCE )
   LROT_NUMENTRY( REPLACE, MLTPX_REPL )
-  LROT_NUMENTRY( MIXSRC_MIN, MIXSRC_MIN )
-  LROT_NUMENTRY( MIXSRC_MAX, MIXSRC_MAX )
-  LROT_NUMENTRY( MIXSRC_FIRST_INPUT, MIXSRC_FIRST_INPUT )
+  LROT_NUMENTRY( MIXSRC_MIN, SourceRef_(SOURCE_TYPE_MIN, 0).toUint32() )
+  LROT_NUMENTRY( MIXSRC_MAX, SourceRef_(SOURCE_TYPE_MAX, 0).toUint32() )
+  LROT_NUMENTRY( MIXSRC_FIRST_INPUT, SourceRef_(SOURCE_TYPE_INPUT, 0).toUint32() )
   #include "lua_mixsrc.inc"
-  LROT_NUMENTRY( MIXSRC_CH1, MIXSRC_FIRST_CH )
-  LROT_NUMENTRY( SWSRC_LAST, SWSRC_LAST_LOGICAL_SWITCH )
+  LROT_NUMENTRY( MIXSRC_CH1, SourceRef_(SOURCE_TYPE_CHANNEL, 0).toUint32() )
+  LROT_NUMENTRY( SWSRC_LAST, SwitchRef_(SWITCH_TYPE_LOGICAL, MAX_LOGICAL_SWITCHES - 1).toUint32() )
   LROT_NUMENTRY( SWITCH_COUNT, SWSRC_COUNT )
   LROT_NUMENTRY( MAX_SENSORS, MAX_TELEMETRY_SENSORS )
 
@@ -3303,6 +3603,7 @@ LROT_BEGIN(etxcst, NULL, 0)
   LROT_NUMENTRY( FUNC_BACKLIGHT, FUNC_BACKLIGHT )
   LROT_NUMENTRY( FUNC_SCREENSHOT, FUNC_SCREENSHOT )
   LROT_NUMENTRY( FUNC_RACING_MODE, FUNC_RACING_MODE )
+  LROT_NUMENTRY( FUNC_RGB_LED, FUNC_RGB_LED )
 #if defined(FUNCTION_SWITCHES)
   LROT_NUMENTRY( FUNC_PUSH_CUST_SWITCH, FUNC_PUSH_CUST_SWITCH )
 #endif
@@ -3363,6 +3664,7 @@ LROT_BEGIN(etxcst, NULL, 0)
   LROT_NUMENTRY( TIMEHOUR, TIMEHOUR )
 #if (BLING_LED_STRIP_LENGTH > 0) || (CFS_LED_STRIP_LENGTH > 0)
   LROT_NUMENTRY( LED_STRIP_LENGTH, BLING_LED_STRIP_LENGTH + CFS_LED_STRIP_LENGTH )
+  LROT_NUMENTRY( BLING_LED_STRIP_LENGTH, BLING_LED_STRIP_LENGTH )
 #endif
   LROT_NUMENTRY( UNIT_RAW, UNIT_RAW )
   LROT_NUMENTRY( UNIT_VOLTS, UNIT_VOLTS )

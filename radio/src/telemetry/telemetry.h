@@ -232,15 +232,33 @@ class OutputTelemetryBuffer {
 
 extern OutputTelemetryBuffer outputTelemetryBuffer __DMA_NO_CACHE;
 
-#if defined(LUA)
+// Raw telemetry frames, for whoever wants them as they arrive: Lua scripts and
+// widgets, and anything else that registers a queue (a link to a configurator,
+// a logger). The drivers push every frame they do not consume themselves; the
+// registry does not depend on Lua being built.
 #include "fifo.h"
 #define LUA_TELEMETRY_INPUT_FIFO_SIZE  256
 typedef Fifo<uint8_t, LUA_TELEMETRY_INPUT_FIFO_SIZE> TelemetryQueue;
+
+#if defined(LUA)
 extern TelemetryQueue* luaInputTelemetryFifo;
-void registerTelemetryQueue(TelemetryQueue*);
-void deregisterTelemetryQueue(TelemetryQueue*);
-void pushTelemetryDataToQueues(uint8_t* data, int length);
 #endif
+
+// Create the lock protecting the queue list. Must be called before the
+// scheduler is started.
+void telemetryQueuesInit();
+
+void registerTelemetryQueue(TelemetryQueue*);
+
+// Take a queue out of the list without deleting it, for a queue the caller
+// owns (a static one, for instance). Frames stop arriving before this returns.
+void deregisterTelemetryQueue(TelemetryQueue*);
+
+// Unregister and delete in one go: the producer runs in the timer task and
+// would otherwise be able to write into a queue that has just been freed.
+void destroyTelemetryQueue(TelemetryQueue*);
+
+void pushTelemetryDataToQueues(uint8_t* data, int length);
 
 void processPXX2Frame(uint8_t idx, const uint8_t* frame,
                       const etx_serial_driver_t* drv, void* ctx);

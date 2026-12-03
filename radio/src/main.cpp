@@ -26,7 +26,11 @@
 #include "hal/audio_driver.h"
 
 #include "edgetx.h"
+#if defined(LUA)
 #include "lua/lua_states.h"
+#endif
+#include "warning_checks.h"
+#include "alerts.h"
 
 #if defined(COLORLCD)
 #include "view_main.h"
@@ -35,6 +39,9 @@
 #include "etx_lv_theme.h"
 #include "menu.h"
 #include "mainwindow.h"
+#include "warning_checks_view.h"
+#elif defined(GUI)
+#include "gui/common/stdlcd/warning_checks_view.h"
 #endif
 
 #if defined(CLI)
@@ -55,6 +62,9 @@ bool hpDetected = false;
 
 uint8_t currentBacklightBright = 0;
 uint8_t requiredBacklightBright = 0;
+#if defined(STATUS_LED_PWM)
+uint8_t requiredStatusLedBright = STATUS_LED_BRIGHT_MAX;
+#endif
 
 static bool _usbDisabled = false;
 
@@ -65,7 +75,7 @@ void closeUsbMenu()
 {
   if (_usbMenu && !usbPlugged()) {
     // USB has been unplugged meanwhile
-    _usbMenu->deleteLater();
+    _usbMenu->closeWindow();
   }
 }
 
@@ -75,7 +85,7 @@ void openUsbMenu()
 
   _usbMenu = new Menu();
 
-  _usbMenu->setCloseHandler([]() { _usbMenu = nullptr; });
+  _usbMenu->onClosing([=]() { _usbMenu = nullptr; });
 
   _usbMenu->setCancelHandler([]() {
     if (usbPlugged() && (getSelectedUsbMode() == USB_UNSELECTED_MODE)) {
@@ -122,6 +132,11 @@ void onUSBConnectMenu(const char *result)
 
 void openUsbMenu()
 {
+#if !defined(GUI)
+  // No screen to ask on: the joystick is the mode that leaves the radio running
+  setSelectedUsbMode(USB_JOYSTICK_MODE);
+  return;
+#endif
   if (popupMenuHandler != onUSBConnectMenu) {
     POPUP_MENU_TITLE(STR_SELECT_MODE);
 #if defined(USB_SERIAL)
@@ -160,6 +175,17 @@ class UsbSDConnected : public Window
 static UsbSDConnected* usbConnectedWindow = nullptr;
 #endif
 
+#if defined(STM32) && !defined(SIMU)
+// Model USB mode takes priority, falling back to the radio setting
+static uint8_t getModelUsbMode()
+{
+  uint8_t mode = g_model.usbMode == USBMODE_GLOBAL ? g_eeGeneral.USBMode
+                                                   : g_model.usbMode - 1;
+  // e.g. serial selected on a target without USB serial
+  return mode > USB_MAX_MODE ? USB_UNSELECTED_MODE : mode;
+}
+#endif
+
 void handleUsbConnection()
 {
 #if defined(STM32) && !defined(SIMU)
@@ -186,7 +212,8 @@ void handleUsbConnection()
 
   if (!_usbDisabled && !usbStarted() && usbPlugged()) {
     if (getSelectedUsbMode() == USB_UNSELECTED_MODE) {
-      if (g_eeGeneral.USBMode == USB_UNSELECTED_MODE) {
+      uint8_t usbMode = getModelUsbMode();
+      if (usbMode == USB_UNSELECTED_MODE) {
 #if defined(UI_COMPANION) && defined(USB_SERIAL)
         // s43 (owner 2026-10-24): a companion build's UI IS the app, so "Ask" means UltraEdge — no prompt on every
         // connect. Joystick / SD card are one ENTER away on the UltraEdge screen (menuCompanionOnly).
@@ -195,7 +222,7 @@ void handleUsbConnection()
         openUsbMenu();
 #endif
       } else {
-        setSelectedUsbMode(g_eeGeneral.USBMode);
+        setSelectedUsbMode(usbMode);
       }
     }
 
@@ -224,7 +251,7 @@ void handleUsbConnection()
     TRACE("USB stopped");
     if (getSelectedUsbMode() == USB_MASS_STORAGE_MODE) {
 #if defined(COLORLCD)
-      usbConnectedWindow->deleteLater();
+      usbConnectedWindow->closeWindow();
       usbConnectedWindow = nullptr;
       // In case the SD card is removed during the session
       if (!SD_CARD_PRESENT()) {
@@ -233,7 +260,7 @@ void handleUsbConnection()
         MainWindow::instance()->blockUntilClose(true, []() {
           return SD_CARD_PRESENT();
         }, true);
-        w->deleteLater();
+        w->closeWindow();
       }
       edgeTxResume();
 #else
@@ -309,6 +336,7 @@ static const char* s_keysLockInfo = nullptr;
 
 void checkKeysLock()
 {
+#if defined(GUI)
   if (consumeKeysLockToggleEvent()) {
     audioKeyPress();
     const char* lockedMsg = STR_KEYS_LOCKED;
@@ -348,6 +376,7 @@ void checkKeysLock()
       POPUP_WAIT(s_keysLockMsg, s_keysLockInfo);
     }
   }
+#endif
 #endif
 }
 
@@ -447,19 +476,21 @@ void guiMain(event_t evt)
   }
 #endif
 
-  // For color screens show a popup deferred from another task
-  show_ui_popup();
+  // Show a notice posted by another task
+  presentNotices();
+#if defined(GVARS)
   // Show GVAR popup
   if (gvarDisplayTimer > 0) {
     char s[30], *p;
     p = strAppendStringWithIndex(s, STR_GV, gvarLastChanged + 1);
     p = strAppend(p, " ", 1);
-    p = strAppend(p, g_model.gvars[gvarLastChanged].name, LEN_GVAR_NAME);
+    p = strAppend(p, gvarDataAddress(gvarLastChanged)->name, LEN_GVAR_NAME);
     p = strAppend(p, " = ", 3);
     p = strAppendSigned(p, GVAR_VALUE(gvarLastChanged, getGVarFlightMode(mixerCurrentFlightMode, gvarLastChanged)));
     POPUP_BUBBLE(s, gvarDisplayTimer * 10, GV_POPUP_WIDTH);
     gvarDisplayTimer = 0;
   }
+#endif
 }
 #elif defined(GUI)
 
@@ -491,6 +522,9 @@ bool handleGui(event_t event)
 
 void guiMain(event_t evt)
 {
+  // Show a notice posted by another task
+  presentNotices();
+
   bool refreshNeeded = menuEvent || warningText || (popupMenuItemsCount > 0);
 #if defined(LUA)
   // TODO better lua stopwatch
@@ -559,8 +593,7 @@ void guiMain(event_t evt)
 }
 #endif
 
-// from logs.cpp
-void initLoggingTimer();
+__attribute__((weak)) void customUIActions() {}
 
 #if defined(USB_COMPANION)
 extern "C" void ultraedgeCompanionTick();   // ALL companion processing — MAIN task only (ADR-0020)
@@ -573,7 +606,30 @@ extern "C" bool ueAuxLinkPresent();          // s52 (ADR-0057): AUX port in "Ult
 extern "C" void ueCrumbFlush();              // companion breadcrumbs -> SD (MAIN task)
 #endif
 
-void perMain()
+// perMain() is the body of the menus task. It has two halves, kept apart so
+// that the first one never needs a screen:
+//
+//   systemMain()  what the radio does whether or not anybody is looking:
+//                 storage, logs, USB, SD card, trainer, backlight, key lock
+//   uiMain()      screens, menus, popups and the functions that act on them
+//
+// Both still run in the one task, in this order, every 50 ms.
+
+static bool inEmergencyMode()
+{
+#if defined(RTC_BACKUP_RAM)
+  return UNEXPECTED_SHUTDOWN();
+#else
+  return false;
+#endif
+}
+
+static bool inUsbMassStorage()
+{
+  return usbPlugged() && getSelectedUsbMode() == USB_MASS_STORAGE_MODE;
+}
+
+static void systemMain()
 {
   DEBUG_TIMER_START(debugTimerPerMain1);
 
@@ -620,8 +676,11 @@ void perMain()
 
   if (!usbPlugged() || (getSelectedUsbMode() == USB_UNSELECTED_MODE)) {
     checkStorageUpdate();
-    initLoggingTimer();  // initialize software timer for logging
   }
+  // Open/close the log file and drive the logging timer. Called whatever USB
+  // is doing: it stops and closes the log itself while USB is plugged, which
+  // it could not do when it was skipped (joystick, serial).
+  logsHandle();
 
   handleUsbConnection();
 
@@ -634,6 +693,9 @@ void perMain()
   DEBUG_TIMER_STOP(debugTimerPerMain1);
 
   checkBacklight();
+#if defined(STATUS_LED_COLORS)
+  checkStatusLed();
+#endif
 
 #if defined(USE_HATS_AS_KEYS)
   checkHatsAsKeys();
@@ -641,22 +703,22 @@ void perMain()
 
   checkKeysLock();
 
-#if defined(COLORLCD)
-  MainWindow::instance()->run();
-#endif
+  // Advance the start-up / model-load warning checks. They belong to the
+  // system half: the checks hold the RF off until they pass whether or not
+  // there is a screen to show them on. Done before the UI is driven, so a
+  // state change never happens inside the GUI's own loop.
+  // Not while the card is handed to a USB host (mass storage): the checks
+  // read it, their terminal loads sounds and scripts from it, and nothing
+  // shows them then. They resume, still holding the RF, when USB is left.
+  if (!inUsbMassStorage()) warningChecksRun();
 
-#if defined(RTC_BACKUP_RAM)
-  if (UNEXPECTED_SHUTDOWN()) {
-#if defined(COLORLCD)
-    backlightEnable(BACKLIGHT_LEVEL_MAX);
-#else
-    lcdClear();
-    menuMainView(0);
-    lcdRefresh();
-#endif
-    return;
-  }
-#endif
+  // Bring the alert table up to date (alerts.h): the check on display, the
+  // notices posted since the last cycle, the conditions. Every presenter
+  // reads it later in this cycle.
+  alertsRun(!inUsbMassStorage());
+
+  // After an unexpected restart the SD card is left alone
+  if (inEmergencyMode()) return;
 
   if (!usbPlugged() || (getSelectedUsbMode() == USB_UNSELECTED_MODE)) {
     if (SD_CARD_PRESENT() && !sdMounted())
@@ -668,8 +730,46 @@ void perMain()
     }
   }
 
-  if (usbPlugged() && getSelectedUsbMode() == USB_MASS_STORAGE_MODE) {
-#if !defined(COLORLCD)
+  if (inUsbMassStorage()) return;
+
+#if defined(INTERNAL_GPS)
+  gpsWakeup();
+#endif
+}
+
+static void uiMain()
+{
+#if defined(COLORLCD)
+  // Suspend widget refresh before run() so the main view isn't repainted for a
+  // tick on the edge where a sequence becomes active.
+  warningChecksViewUpdateRefresh();
+  MainWindow::instance()->run();
+  // Reflect the machine's current state in the warning dialogs.
+  warningChecksViewSync();
+#endif
+
+  if (inEmergencyMode()) {
+#if defined(COLORLCD)
+    backlightEnable(BACKLIGHT_LEVEL_MAX);
+#elif defined(GUI)
+    // A restart during a check hold arms the checks again (edgeTxInit()):
+    // show them, and take the key that acknowledges one
+    bool held = (activeWarningCheck() != WCS_IDLE);
+    warningChecksViewSync(getEvent());
+    if (!held) {
+      lcdClear();
+      menuMainView(0);
+      lcdRefresh();
+    }
+#else
+    presentWarningChecks();
+    presentNotices();
+#endif
+    return;
+  }
+
+  if (inUsbMassStorage()) {
+#if defined(GUI) && !defined(COLORLCD)
     // disable access to menus
     lcdClear();
     menuMainView(0);
@@ -691,31 +791,52 @@ void perMain()
 #endif
 
   if (radioGFEnabled())
-    evalUIFunctions(g_eeGeneral.customFn, globalFunctionsContext);
+    evalUIFunctions(globalFnAddress(0),
+                    g_radioArena.sectionCount(RADIO_ARENA_CUSTOM_FN),
+                    globalFunctionsContext);
   if (modelSFEnabled())
-    evalUIFunctions(g_model.customFn, modelFunctionsContext);
+    evalUIFunctions(customFnAddress(0),
+                    g_modelArena.sectionCount(ARENA_CUSTOM_FN),
+                    modelFunctionsContext);
+#if defined(GUI) && !defined(COLORLCD)
+  // Render the active warning check. While a warning is up it covers the screen
+  // and consumes the key, so guiMain must not also run for this tick.
+  bool mlWarn = (activeWarningCheck() != WCS_IDLE);
+  warningChecksViewSync(evt);
+#endif
+
+#if !defined(GUI)
+  presentWarningChecks();
+  presentNotices();
+#endif
 
 #if defined(GUI)
   DEBUG_TIMER_START(debugTimerGuiMain);
 #if defined(COLORLCD)
+
+  // Radio specific UI actions
+  customUIActions();
+
   guiMain(0);
 #else
-  guiMain(evt);
+  if (!mlWarn) guiMain(evt);
 #endif
   DEBUG_TIMER_STOP(debugTimerGuiMain);
 #endif
 
 #if defined(PCBX9E) && !defined(SIMU)
   toplcdRefreshStart();
-  setTopFirstTimer(getValue(MIXSRC_FIRST_TIMER + g_model.toplcdTimer));
+  setTopFirstTimer(getValue(SourceRef_(SOURCE_TYPE_TIMER, g_model.toplcdTimer)));
   setTopSecondTimer(g_eeGeneral.globalTimer + sessionTimer);
   setTopRssi(TELEMETRY_RSSI());
   setTopBatteryValue(g_vbat100mV);
   setTopBatteryState(GET_TXBATT_BARS(10), IS_TXBATT_WARNING());
   toplcdRefreshEnd();
 #endif
+}
 
-#if defined(INTERNAL_GPS)
-  gpsWakeup();
-#endif
+void perMain()
+{
+  systemMain();
+  uiMain();
 }

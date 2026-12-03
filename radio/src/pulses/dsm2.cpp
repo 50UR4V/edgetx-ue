@@ -23,7 +23,7 @@
 #include "hal/module_port.h"
 #include "mixer_scheduler.h"
 
-#include "edgetx.h"
+#include "edgetx_core.h"
 
 #define DSM2_SEND_BIND                     (1 << 7)
 #define DSM2_SEND_RANGECHECK               (1 << 5)

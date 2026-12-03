@@ -19,13 +19,13 @@
  * GNU General Public License for more details.
  */
 
-#define LANGUAGE_PACKS_DEFINITION
 
 #include "radio_setup.h"
 
 #include "choice.h"
 #include "dialog.h"
 #include "edgetx.h"
+#include "warning_checks.h"
 #include "getset_helpers.h"
 #include "hal/adc_driver.h"
 #include "hal/audio_driver.h"
@@ -55,26 +55,37 @@ class DateNumberEdit : public NumberEdit
                   std::function<int()> getValue,
                   std::function<void(int)> setValue) :
       NumberEdit(parent, {x, y, DT_EDT_W, 0}, vmin, vmax,
-                  getValue,
-                  [=](int32_t newValue) {
-                    setValue(newValue);
-                    SET_DIRTY();
-                  })
+                [=]() {
+                  if (isEditing) return editValue;
+                  return getValue();
+                },
+                [=](int newValue) {
+                  if (isEditing)
+                    editValue = newValue;
+                })
   {
-    lastValue = this->getValue();
     if (leading0)
       setDisplayHandler([](int32_t value) { return formatNumberAsString(value, LEADING0, 2); });
+    setOnEditStartHandler([=]() {
+      isEditing = true;
+      editValue = getValue();
+    });
+    setOnEditedHandler([=](int newValue) {
+      isEditing = false;
+      setValue(newValue);
+    });
 }
 
   static LAYOUT_ORIENTATION(DT_EDT_W, EdgeTxStyles::EDIT_FLD_WIDTH_NARROW, LAYOUT_SCALE(52))
 
  protected:
-  int32_t lastValue;
+  int editValue;
+  bool isEditing = false;
 
   void checkEvents() override
   {
-    if (lastValue != getValue())
-      update();
+    if (!isEditing)
+      NumberEdit::checkEvents();
   }
 };
 
@@ -276,8 +287,9 @@ const static SetupLineDef soundPageSetupLines[] = {
     // Volume source
     STR_DEF(STR_CONTROL),
     [](Window* parent, coord_t x, coord_t y) {
-      auto choice = new SourceChoice(parent, {x, y, 0, 0}, MIXSRC_NONE, MIXSRC_LAST_SWITCH,
-              GET_SET_DEFAULT(g_eeGeneral.volumeSrc), true);
+      auto choice = new SourceChoice(parent, {x, y, 0, 0},
+              [=]() { return g_eeGeneral.volumeSrc; },
+              [=](SourceRef ref) { g_eeGeneral.volumeSrc = ref; SET_DIRTY(); }, true);
       choice->setAvailableHandler(isSourceAvailableForBacklightOrVolume);
       new ControlTextOverride(parent, x, y, FUNCTION_VOLUME);
       }
@@ -555,8 +567,9 @@ const static SetupLineDef backlightSetupLines[] = {
     // Backlight/Brightness source
     STR_DEF(STR_CONTROL),
     [](Window* parent, coord_t x, coord_t y) {
-      auto choice = new SourceChoice(parent, {x, y, 0, 0}, MIXSRC_NONE, MIXSRC_LAST_SWITCH,
-              GET_SET_DEFAULT(g_eeGeneral.backlightSrc), true);
+      auto choice = new SourceChoice(parent, {x, y, 0, 0},
+              [=]() { return g_eeGeneral.backlightSrc; },
+              [=](SourceRef ref) { g_eeGeneral.backlightSrc = ref; SET_DIRTY(); }, true);
       choice->setAvailableHandler(isSourceAvailableForBacklightOrVolume);
       new ControlTextOverride(parent, x, y, FUNCTION_BACKLIGHT);
     }
@@ -570,6 +583,79 @@ const static SetupLineDef backlightSetupLines[] = {
   },
   {nullptr, nullptr},
 };
+
+#if defined(STATUS_LED_COLORS)
+const static SetupLineDef statusLedSetupLines[] = {
+#if defined(STATUS_LED_PWM)
+  {
+    // Status LED brightness
+    STR_DEF(STR_BRIGHTNESS),
+    [](Window* parent, coord_t x, coord_t y) {
+      constexpr int step = STATUS_LED_BRIGHT_MAX / STATUS_LED_BRIGHT_STEPS;
+      (new Slider(parent, lv_pct(50), 1, STATUS_LED_BRIGHT_STEPS,
+                  GET_DEFAULT((STATUS_LED_BRIGHT_MAX - g_eeGeneral.statusLedDim + step / 2) / step),
+                  [](int32_t newValue) {
+                    g_eeGeneral.statusLedDim = STATUS_LED_BRIGHT_MAX - newValue * step;
+                    SET_DIRTY();
+                  }))->setPos(x, y);
+    }
+  },
+  {
+    // Status LED brightness source
+    STR_DEF(STR_CONTROL),
+    [](Window* parent, coord_t x, coord_t y) {
+      auto choice = new SourceChoice(parent, {x, y, 0, 0},
+              [=]() { return g_eeGeneral.statusLedSrc; },
+              [=](SourceRef ref) { g_eeGeneral.statusLedSrc = ref; SET_DIRTY(); }, true);
+      choice->setAvailableHandler(isSourceAvailableForBacklightOrVolume);
+    }
+  },
+#endif
+  {
+    // Colour shown while an error is displayed
+    STR_DEF(STR_STATUS_LED_ERROR),
+    [](Window* parent, coord_t x, coord_t y) {
+      auto choice = new Choice(parent, {x, y, 0, 0}, STR_STATUS_LED_COLORS,
+                 STATUS_LED_COLOR_RED, STATUS_LED_COLOR_BLUE,
+                 GET_DEFAULT(statusLedPhaseColor(STATUS_LED_PHASE_ERROR)),
+                 [](int32_t newValue) {
+                   g_eeGeneral.statusLedError = newValue;
+                   SET_DIRTY();
+                 });
+      choice->setAvailableHandler(statusLedColorAvailable);
+    }
+  },
+  {
+    // Colour shown when the radio is ready but not transmitting
+    STR_DEF(STR_STATUS_LED_READY),
+    [](Window* parent, coord_t x, coord_t y) {
+      auto choice = new Choice(parent, {x, y, 0, 0}, STR_STATUS_LED_COLORS,
+                 STATUS_LED_COLOR_RED, STATUS_LED_COLOR_BLUE,
+                 GET_DEFAULT(statusLedPhaseColor(STATUS_LED_PHASE_READY)),
+                 [](int32_t newValue) {
+                   g_eeGeneral.statusLedReady = newValue;
+                   SET_DIRTY();
+                 });
+      choice->setAvailableHandler(statusLedColorAvailable);
+    }
+  },
+  {
+    // Colour shown while a module is on air
+    STR_DEF(STR_STATUS_LED_EMIT),
+    [](Window* parent, coord_t x, coord_t y) {
+      auto choice = new Choice(parent, {x, y, 0, 0}, STR_STATUS_LED_COLORS,
+                 STATUS_LED_COLOR_RED, STATUS_LED_COLOR_BLUE,
+                 GET_DEFAULT(statusLedPhaseColor(STATUS_LED_PHASE_EMIT)),
+                 [](int32_t newValue) {
+                   g_eeGeneral.statusLedEmit = newValue;
+                   SET_DIRTY();
+                 });
+      choice->setAvailableHandler(statusLedColorAvailable);
+    }
+  },
+  {nullptr, nullptr},
+};
+#endif
 
 const static SetupLineDef gpsPageSetupLines[] = {
   {
@@ -743,7 +829,7 @@ const static SetupLineDef manageModelsSetupLines[] = {
                 GET_DEFAULT(g_eeGeneral.labelSingleSelect),
                 [=](int newValue) {
                   g_eeGeneral.labelSingleSelect = newValue;
-                  modelslabels.clearFilter();
+                  modelCellManager.clearFilter();
                   Messaging::send(Messaging::REFRESH);
                   SET_DIRTY();
                 });
@@ -867,7 +953,7 @@ const static SetupLineDef setupLines[] = {
     STR_DEF(STR_VOICE_LANGUAGE),
     [](Window* parent, coord_t x, coord_t y) {
       auto choice =
-          new Choice(parent, {x, y, 0, 0}, 0, DIM(languagePacks) - 2,
+          new Choice(parent, {x, y, 0, 0}, 0, languagePackCount - 1,
                     GET_VALUE(currentLanguagePackIdx), [](uint8_t newValue) {
                       currentLanguagePackIdx = newValue;
                       currentLanguagePack = languagePacks[currentLanguagePackIdx];
@@ -898,7 +984,7 @@ const static SetupLineDef setupLines[] = {
     STR_DEF(STR_TEXT_LANGUAGE),
     [](Window* parent, coord_t x, coord_t y) {
       auto choice =
-          new Choice(parent, {x, y, 0, 0}, 0, DIM(languagePacks) - 2,
+          new Choice(parent, {x, y, 0, 0}, 0, languagePackCount - 1,
                     GET_VALUE(getLanguageId(g_eeGeneral.uiLanguage)),
                     [](uint8_t newValue) {
                       strncpy(g_eeGeneral.uiLanguage, languagePacks[newValue]->id, 2);
@@ -962,8 +1048,16 @@ const static SetupLineDef setupLines[] = {
     // USB mode
     STR_DEF(STR_USBMODE),
     [](Window* parent, coord_t x, coord_t y) {
-      new Choice(parent, {x, y, 0, 0}, STR_USBMODES, USB_UNSELECTED_MODE, USB_MAX_MODE,
+      new Choice(parent, {x, y, RadioSetupPage::USB_MODE_W, 0}, STR_USBMODES,
+                USB_UNSELECTED_MODE, USB_MAX_MODE,
                 GET_SET_DEFAULT(g_eeGeneral.USBMode));
+      if (g_model.usbMode != USBMODE_GLOBAL) {
+        std::string s(STR_MODEL);
+        s += " - ";
+        s += STR_MODEL_USBMODES[g_model.usbMode];
+        new StaticText(parent, {x + RadioSetupPage::USB_MODE_W + PAD_MEDIUM, y + PAD_SMALL + 1, 0, 0},
+                       s.c_str(), COLOR_THEME_SECONDARY1_INDEX);
+      }
     }
   },
 #if defined(USB_CHARGE_CONTROL)
@@ -1034,8 +1128,10 @@ const static SetupLineDef setupLines[] = {
                             mixerTaskStop();
                             g_eeGeneral.stickMode = newValue;
                             SET_DIRTY();
-                            checkThrottleStick();
-                            mixerTaskStart();
+                            // Throttle warning runs through the model-load state
+                            // machine (pumped by perMain, flat stack — no nested
+                            // LVGL run); its terminal restarts the mixer.
+                            warningChecksStart(WCC_STICK_MODE);
                           });
       choice->setTextHandler([](uint8_t value) {
         auto stick0 = inputMappingConvertMode(value, 0);
@@ -1051,7 +1147,6 @@ const static SetupLineDef setupLines[] = {
 
 RadioSetupPage::RadioSetupPage(const PageDef& pageDef) : PageGroupItem(pageDef, PAD_TINY) {}
 
-#if VERSION_MAJOR > 2
 static bool hasShortcutKeys()
 {
 #if defined(USE_HATS_AS_KEYS)
@@ -1060,7 +1155,6 @@ static bool hasShortcutKeys()
   return keysGetSupported() & ((1 << KEY_MODEL) | (1 << KEY_SYS) | (1 << KEY_TELE));
 #endif
 }
-#endif
 
 #if defined(USB_COMPANION)
 // s71 (owner D-BAY-5/6, 2026-11-11): the colour radios' ULTRAEDGE screen, SYS › Radio settings › UltraEdge. The same
@@ -1102,9 +1196,24 @@ class UeConnChoice : public Choice
   }
 };
 // s73: the page runs the pause (applies after it, holds it while a window is on top) and RTN cancels a pending pick.
+// R-BL-BONDSAFE (owner 2026-11-26): two lines under Status, "Phones: [Pair a phone]" and "[Forget phones]", shown only
+// while a BLE route (bay or AUX) is in use and the module hears the radio (ueconn::pairOffered); the lines below them
+// move up while they are hidden (one button per line: it fits the narrow portrait column too). "Forget phones" asks first (a dialog). The Status line then counts the 2 minutes down.
 class UeConnectPage : public SubPage
 {
  public:
+  std::vector<Window*> phones;  // the two button lines
+  std::vector<Window*> below;   // the lines under them, moved up while they are hidden
+  bool phonesShown = true;
+  bool askForget = false;
+  void showPhones(bool v)
+  {
+    if (phones.empty() || v == phonesShown) return;
+    phonesShown = v;
+    coord_t h = 0;
+    for (auto w : phones) { w->show(v); h += w->height(); }
+    for (auto w : below) w->setTop(w->top() + (v ? h : -h));
+  }
   UeConnectPage() : SubPage(ICON_RADIO_SETUP, STR_MAIN_RADIO_SETTINGS, "ULTRAEDGE") { ueconn::cancelPending(); }
   void onCancel() override
   {
@@ -1112,12 +1221,47 @@ class UeConnectPage : public SubPage
     ueconn::cancelPending();   // quick menu, shortcut keys: the page closes, the pick never applies
     SubPage::onCancel();
   }
-  void deleteLater() override { ueconn::cancelPending(); SubPage::deleteLater(); }
+  // UltraEdge 3.x port: main has no virtual Window::deleteLater() (2.12 hook); the destructor covers every close path.
+  ~UeConnectPage() override { ueconn::cancelPending(); }
   void checkEvents() override
   {
     SubPage::checkEvents();
     if (Window::topWindow() != this) ueconn::holdPending();   // the list is open: still picking
     else ueconn::pendingTick();
+    askIfDue();
+    showPhones(ueconn::pairOffered());
+    forgetIfAsked();
+  }
+  // R-BL-BONDSAFE: "Forget phones" pressed: ask here, once (the dialog runs its own loop; the guard as in askIfDue).
+  void forgetIfAsked()
+  {
+    static bool asking = false;
+    if (!askForget || asking) return;
+    asking = true;
+    askForget = false;
+    if (confirmationDialog("Forget phones?",
+                           "The Baylink module forgets every phone it knows and restarts. Pair a phone again within "
+                           "2 minutes.", false) && ueconn::pairOffered())
+      ueconn::pairForget();
+    asking = false;
+  }
+  // R-BAY-EXT-RF-OFF: BLE bay chosen while this model's External RF has the bay (or leaving it with a kept setup): ask
+  // here, once; the dialog runs its own loop, so a guard keeps checkEvents from asking again inside it.
+  void askIfDue()
+  {
+    static bool asking = false;
+    const uint8_t a = ueconn::askKind();
+    if (!a || asking) return;
+    asking = true;
+    bool yes = a == uebay::RF_ASK_OFF
+      ? confirmationDialog("External RF uses the bay",
+                           "This model's External RF (ELRS) uses the module bay. Set it to None so the Baylink can "
+                           "connect? Its setup is kept and offered back when you leave BLE bay.", false)
+      : confirmationDialog("Put External RF back?",
+                           "This model's External RF was set to None for the Bluetooth link. Put its setup back now?",
+                           false);
+    ueconn::answer(yes);
+    asking = false;
   }
 };
 static void ueConnectPage()
@@ -1144,19 +1288,36 @@ static void ueConnectPage()
       if (const char* p = ueconn::pendingStatus("RTN")) return std::string(p);   // s73
       if (s_ueConnMsg && (uint32_t)(g_tmr10ms - s_ueConnMsgAt) < 300) return std::string(s_ueConnMsg);
       s_ueConnMsg = nullptr;
+      if (const char* n = ueconn::noteNow()) return std::string(n);   // R-BAY-EXT-RF-OFF
+      if (const char* a = ueconn::pairStatus(false)) return std::string(a);   // R-BL-BONDSAFE: the 2 minutes
       return std::string(ueconn::status(ueconn::now()));
     });
   });
-  page->setupLine("Settings", [](Window* parent, coord_t x, coord_t y) {
+  page->phones.push_back(page->setupLine("Phones", [](Window* parent, coord_t x, coord_t y) {
+    new TextButton(parent, {x, y, 0, 0}, "Pair a phone", []() -> uint8_t {
+      s_ueConnMsg = nullptr;
+      if (ueconn::pairOffered()) ueconn::pairOpen();
+      return 0;
+    });
+  }));
+  page->phones.push_back(page->setupLine("", [page](Window* parent, coord_t x, coord_t y) {
+    new TextButton(parent, {x, y, 0, 0}, "Forget phones", [page]() -> uint8_t {
+      s_ueConnMsg = nullptr;
+      page->askForget = true;
+      return 0;
+    });
+  }));
+  page->below.push_back(page->setupLine("Settings", [](Window* parent, coord_t x, coord_t y) {
     new StaticText(parent, {x, y + PAD_MEDIUM, 0, 0}, "are in the UltraEdge app");
-  });
+  }));
   // Identity (s28, s38): the same FW/VERS/GIT#/DATE the Version page and the app show.
-  page->setupLine("Firmware", [](Window* parent, coord_t x, coord_t y) {
+  page->below.push_back(page->setupLine("Firmware", [](Window* parent, coord_t x, coord_t y) {
     new StaticText(parent, {x, y + PAD_MEDIUM, 0, 0}, "UE " UE_FW_VERSION "  git " UE_GIT);
-  });
-  page->setupLine("Built", [](Window* parent, coord_t x, coord_t y) {
+  }));
+  page->below.push_back(page->setupLine("Built", [](Window* parent, coord_t x, coord_t y) {
     new StaticText(parent, {x, y + PAD_MEDIUM, 0, 0}, UE_BUILD_DATE " " UE_BUILD_TIME "  EdgeTX " GIT_STR);
-  });
+  }));
+  page->showPhones(ueconn::pairOffered());
 }
 #endif
 
@@ -1175,15 +1336,19 @@ const static PageButtonDef radioSetupButtons[] = {
 #endif
   {STR_DEF(STR_ALARMS_LABEL), []() { new SubPage(ICON_RADIO_SETUP, STR_MAIN_RADIO_SETTINGS, STR_ALARMS_LABEL, alarmsPageSetupLines); }},
   {STR_DEF(STR_BACKLIGHT_LABEL), []() { (new SubPage(ICON_RADIO_SETUP, STR_MAIN_RADIO_SETTINGS, STR_BACKLIGHT_LABEL, backlightSetupLines))->useFlexLayout(); }},
+#if defined(STATUS_LED_COLORS)
+  {STR_DEF(STR_STATUS_LED), []() { new SubPage(ICON_RADIO_SETUP, STR_MAIN_RADIO_SETTINGS, STR_STATUS_LED, statusLedSetupLines); }},
+#endif
   {STR_DEF(STR_GPS), []() { new SubPage(ICON_RADIO_SETUP, STR_MAIN_RADIO_SETTINGS, STR_GPS, gpsPageSetupLines); }},
   {STR_DEF(STR_ENABLED_FEATURES), []() { new SubPage(ICON_RADIO_SETUP, STR_MAIN_RADIO_SETTINGS, STR_ENABLED_FEATURES, viewOptionsPageSetupLines); }},
   {STR_DEF(STR_MAIN_MENU_MANAGE_MODELS), []() { new SubPage(ICON_RADIO_SETUP, STR_MAIN_RADIO_SETTINGS, STR_MAIN_MENU_MANAGE_MODELS, manageModelsSetupLines); }},
-#if VERSION_MAJOR > 2
   {STR_DEF(STR_KEY_SHORTCUTS), []() { new QMKeyShortcutsPage(); }, nullptr, []() { return hasShortcutKeys(); }},
   {STR_DEF(STR_QUICK_MENU_FAVORITES), []() { new QMFavoritesPage(); }, nullptr},
-#endif
   {nullptr},
 };
+
+// Radio specific setup lines, added after the common ones
+__attribute__((weak)) void customRadioSetupLines(Window* window, PaddingSize padding) {}
 
 void RadioSetupPage::build(Window* window)
 {
@@ -1197,4 +1362,5 @@ void RadioSetupPage::build(Window* window)
   new SetupButtonGroup(window, {0, 0, LCD_W - padding * 2, 0}, BTN_COLS, radioSetupButtons, BTN_H);
 
   SetupLine::showLines(window, 0, SubPage::EDT_X, padding, setupLines);
+  customRadioSetupLines(window, padding);
 }

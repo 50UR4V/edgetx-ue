@@ -19,6 +19,7 @@
  * GNU General Public License for more details.
  */
 #include "edgetx.h"
+#include "notices.h"
 #include "hal/module_port.h"
 
 #include "telemetry.h"
@@ -712,11 +713,18 @@ void checkFailsafeMulti()
   for (int i=0; i<NUM_MODULES; i++) {
     if (isModuleMultimodule(i) &&
         getMultiModuleStatus(i).requiresFailsafeCheck) {
-      getMultiModuleStatus(i).requiresFailsafeCheck = false;
       if (getMultiModuleStatus(i).supportsFailsafe() &&
           g_model.moduleData[i].failsafeMode == FAILSAFE_NOT_SET) {
+#if defined(GUI)
         ALERT(STR_FAILSAFEWARN, STR_NO_FAILSAFE, AU_ERROR);
+#else
+        // Without a screen ALERT() is empty: the warning would vanish. It
+        // goes out as a notice (sound and LED), and the check stays due
+        // until the notice was taken in.
+        if (!noticePost(ALERT_MULTI_FAILSAFE, NOTICE_WARNING)) continue;
+#endif
       }
+      getMultiModuleStatus(i).requiresFailsafeCheck = false;
     }
   }
 }

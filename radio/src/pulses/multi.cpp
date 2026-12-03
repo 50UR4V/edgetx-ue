@@ -19,7 +19,7 @@
  * GNU General Public License for more details.
  */
 
-#include "edgetx.h"
+#include "edgetx_core.h"
 #include "multi.h"
 
 #include "io/multi_protolist.h"

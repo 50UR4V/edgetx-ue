@@ -37,6 +37,7 @@ class YamlTreeWalker
         int8_t      attr_idx;
         uint16_t    elmts;
         uint8_t     flags;
+        uint8_t*    data_override; // non-null for extern arrays
 
         inline uint32_t getOfs() {
             return bit_ofs + node->size * elmts;
@@ -47,8 +48,24 @@ class YamlTreeWalker
     uint8_t stack_level;
     uint8_t virt_level;
     uint8_t anon_union;
+    // set when an element in the file could not be given room in an extern
+    // array that still had entries to spare: the storage behind it is full
+    bool    no_fit;
+    // values stored so far: none at the end means the text was not ours
+    uint16_t values_set;
 
     uint8_t* data;
+
+    // Get the effective data pointer for the current level.
+    // Uses data_override from the nearest state that has one set,
+    // or falls back to the global 'data' pointer.
+    uint8_t* getData() {
+        for (int i = stack_level; i < NODE_STACK_DEPTH; i++) {
+            if (stack[i].data_override)
+                return stack[i].data_override;
+        }
+        return data;
+    }
 
     uint32_t getAttrOfs() { return stack[stack_level].bit_ofs; }
     uint32_t getLevelOfs() {
@@ -126,9 +143,13 @@ public:
 
     const YamlNode* getAttr() {
         int8_t idx = stack[stack_level].attr_idx;
-        if (idx >= 0)
-            return &(stack[stack_level].node->u._array.child[idx]);
-
+        if (idx >= 0) {
+            const YamlNode* node = stack[stack_level].node;
+            const YamlNode* child = (node->type == YDT_EXTERN_ARRAY)
+                ? node->u._extern_array.child
+                : node->u._array.child;
+            return &child[idx];
+        }
         return NULL;
     }
 
@@ -150,7 +171,12 @@ public:
     bool toParent();
     bool toChild();
 
-    bool toNextElmt();
+    bool toNextElmt(bool grow = false);
+
+    // true if the data read so far did not fit (see no_fit)
+    bool noFit() const { return no_fit; }
+    // number of values the text put into the data (0: nothing in it was known)
+    uint16_t valuesSet() const { return values_set; }
     void toNextAttr();
 
     bool isElmtEmpty(uint8_t* data);
@@ -167,3 +193,11 @@ public:
 // utils
 uint32_t yaml_parse_enum(const struct YamlIdStr* choices, const char* val, uint8_t val_len);
 const char* yaml_output_enum(int32_t i, const struct YamlIdStr* choices);
+// exact=false (default) stops at the first NUL, matching the semantics
+// needed for a fixed-capacity char[] field whose content is shorter than
+// its declared max_len - the field is not necessarily NUL-padded so
+// anything past the terminator has no meaning. exact=true writes the full
+// max_len regardless of embedded NULs - use it when max_len already IS
+// the true content length (e.g. a std::string's size()).
+bool yaml_output_string(const char* str, uint32_t max_len, yaml_writer_func wf,
+                        void* opaque, bool exact = false);

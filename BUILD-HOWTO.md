@@ -8,11 +8,12 @@ flag: `-DUSB_COMPANION=ON`**.
 it for you, free, with nothing to install. The steps below are for building by hand: **Codespaces** needs nothing
 installed, **Local** is faster if you already build EdgeTX.
 
-**UltraEdge is built on EdgeTX 3.0-dev** (EdgeTX's development line, base `90bbce17`), not EdgeTX 2.11 or 2.12. EdgeTX
+**UltraEdge is built on EdgeTX's development line**, not EdgeTX 2.11 or 2.12: v1.3.0 on the EdgeTX main line
+(branch `ultraedge-beta`, `EXPORT.txt` names the source), v1.2.2 on the 3.0-dev base `90bbce17` (branch `ultraedge`). EdgeTX
 updates your models and settings on the SD card when you flash it. Back up your SD card first; if you go back to stock
 EdgeTX 2.x later, restore that backup.
 
-> Most radios don't need a build: [Releases](../../releases) has v1.2.2 for every radio in SUPPORTED-RADIOS (v1.1.2.4
+> Most radios don't need a build: [Releases](../../releases) has v1.2.2 (and the v1.3.0 beta) for every radio in SUPPORTED-RADIOS (v1.1.2.4
 > full builds as the fallback for Pocket, Zorro and QX7). Build only if your radio isn't there or you want to change the config.
 
 ---
@@ -23,7 +24,8 @@ EdgeTX ships a dev container, so a Codespace comes with the full toolchain prein
 guide for background: <https://edgetx.org/edgetx/latest/building/codespaces/>.
 
 1. **Fork isn't required** — on this repo, click **`< > Code` ▸ Codespaces ▸ Create codespace** on branch `ultraedge`
-   (tag `v1.2.2` is the current release, companion and full builds alike).
+   (tag `v1.2.2` is the current release, companion and full builds alike), or on `ultraedge-beta` for the v1.3.0 beta
+   (tag `v1.3.0`).
    Wait for the container to finish building (first run takes a few minutes).
 2. In the Codespace terminal, configure + build for your radio (example: **RadioMaster Pocket**):
    ```bash

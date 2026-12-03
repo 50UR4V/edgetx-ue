@@ -25,6 +25,7 @@
 #include "tasks/mixer_task.h"
 #include "mixes.h"
 #include "switches.h"
+#include "warning_checks.h"
 
 #if defined(FUNCTION_SWITCHES_RGB_LEDS)
 #include "hal/rgbleds.h"
@@ -141,7 +142,7 @@ static bool sortMixerLines()
   
   do {
     swaps = 0;
-    for (int i = 0; i < MAX_MIXERS - 1; i++) {
+    for (int i = 0; i < (int)g_modelArena.sectionCount(ARENA_MIXES) - 1; i++) {
       auto a = mixAddress(i);
       auto b = mixAddress(i + 1);
 
@@ -167,6 +168,7 @@ static void sanitizeMixerLines()
 {
   bool dirty = sortMixerLines();
   updateMixCount();
+  updateExpoCount();
   if (dirty) storageDirty(EE_MODEL);
 }
 
@@ -312,13 +314,24 @@ if(g_model.rssiSource) {
   loadCurves();
   sanitizeMixerLines();
 
-#if defined(GUI)
+  // Runtime model switch (alarms): the mixer was already running, so pulses were
+  // stopped in preModelLoad. Hand the post-load warning checks to the polled,
+  // core-owned state machine (driven once per perMain(), with or without a
+  // GUI) instead of a blocking UI loop. Pulses stay stopped (RX holds failsafe)
+  // until the machine reaches its terminal state, which then runs
+  // postModelLoadFinish(). A radio without a screen runs the same checks: it
+  // has no key to skip them with, so there the controls have to be right.
+  // Boot loads pass alarms=false (boot arms the machine itself in edgeTxInit).
   if (alarms) {
-    checkAll();
-    PLAY_MODEL_NAME();
+    warningChecksStart();
+    return;
   }
-#endif
 
+  postModelLoadFinish();
+}
+
+void postModelLoadFinish()
+{
 #if defined(USB_COMPANION)
   ueReloadHoldEnd();   // the model is complete: let the mixer run again before the slow part below
 #endif
@@ -332,7 +345,7 @@ if(g_model.rssiSource) {
 
   referenceModelAudioFiles();
 
-#if !defined(COLORLCD)
+#if defined(GUI) && !defined(COLORLCD)
   LOAD_MODEL_BITMAP();
 #endif
 

@@ -45,6 +45,13 @@
   #define UE_SCREEN_VARIANT " companion"
 #endif
 static const char* s_ueConnMsg = nullptr;   // one-shot note after ENTER long ("Saved")
+// R-BL-BONDSAFE (owner 2026-11-26): while a BLE route (bay or AUX) is in use and the module hears the radio, a "Pair a
+// phone  Forget phones" row appears under Default:. The roller (or UP/DOWN, +/-) moves between Connect and the two
+// actions; ENTER on "Pair a phone" opens the module's pairing window for 2 min (phones kept); "Forget phones" asks
+// first ("ENT again: forget phones", 5 s; EXIT cancels and stays). The status line then counts the 2 minutes down.
+enum : uint8_t { UE_ROW_CONNECT = 0, UE_ROW_PAIR, UE_ROW_FORGET, UE_ROW_N };
+static uint8_t s_ueRow = UE_ROW_CONNECT;
+static uepair::Confirm s_ueForget;
 #endif
 
 void menuCompanionOnly(event_t event)
@@ -53,48 +60,76 @@ void menuCompanionOnly(event_t event)
   if (event == EVT_ENTRY || event == EVT_ENTRY_UP) {   // s73: a choice left pending by an earlier visit never applies
     ueconn::cancelPending();
     s_ueConnMsg = nullptr;
+    s_ueRow = UE_ROW_CONNECT;
+    s_ueForget.cancel();
   }
   if (event == EVT_KEY_BREAK(KEY_EXIT) || event == EVT_KEY_LONG(KEY_EXIT)) {
     killEvents(event);
     s_ueConnMsg = nullptr;
+    if (event == EVT_KEY_BREAK(KEY_EXIT) && s_ueForget.cancel()) return;      // "Forget phones" not confirmed: stay
     if (event == EVT_KEY_BREAK(KEY_EXIT) && ueconn::cancelPending()) return;   // s73: keep the mode in use, stay here
     ueconn::cancelPending();
+    s_ueForget.cancel();
     if (menuLevel > 0) popMenu(); else chainMenu(menuMainView);
     return;
+  }
+  // R-BL-BONDSAFE: the phone actions only while a BLE route is in use and the module hears the radio.
+  const bool phones = ueconn::pairShown();
+  if (!ueconn::pairOffered()) { s_ueRow = UE_ROW_CONNECT; s_ueForget.cancel(); }   // also while a Connect change waits
+  else if (IS_NEXT_EVENT(event) || IS_PREVIOUS_EVENT(event)) {
+    s_ueRow = (uint8_t)((s_ueRow + (IS_NEXT_EVENT(event) ? 1 : UE_ROW_N - 1)) % UE_ROW_N);
+    s_ueForget.cancel();
+    s_ueConnMsg = nullptr;
   }
   if (event == EVT_KEY_BREAK(KEY_ENTER)) {
     killEvents(event);
     s_ueConnMsg = nullptr;
-    ueconn::press();   // s73: moves the choice only; it applies after the pause
+    if (s_ueRow == UE_ROW_PAIR) ueconn::pairOpen();
+    else if (s_ueRow == UE_ROW_FORGET) { if (s_ueForget.press(g_tmr10ms)) ueconn::pairForget(); }
+    else ueconn::press();   // s73: moves the choice only; it applies after the pause
   }
   else if (event == EVT_KEY_LONG(KEY_ENTER)) {
     killEvents(event);
-    s_ueConnMsg = ueconn::saveDefault();
+    if (s_ueRow == UE_ROW_CONNECT) s_ueConnMsg = ueconn::saveDefault();
   }
   ueconn::pendingTick();
   uint8_t now = ueconn::now(), shown = ueconn::shown(), saved = ueconn::saved();
   const char* pend = ueconn::pendingStatus("EXIT");
+  // With the phone row the lines move up 2 px and the status line drops below it (7 px pitch, as before).
+  const coord_t yC = phones ? 16 : 18, yD = phones ? 23 : 25, yS = phones ? 37 : 33, yI = phones ? 44 : 40,
+                yG = phones ? 51 : 47, yH = phones ? 57 : 56;
   lcdDrawText(LCD_W / 2, 0, "ULTRAEDGE", CENTERED);
   lcdInvertLine(0);
   lcdDrawText(LCD_W / 2, 9, "Settings are in the app.", CENTERED | SMLSIZE);
   // s75 (F-7): the label and the value in the small font, like the Default: row, so "UltraEdge (Serial)" (81 px) fits
   // beside "Connect:" (36 px) on 128 px.
-  lcdDrawText(2, 18, "Connect:", SMLSIZE);
+  lcdDrawText(2, yC, "Connect:", SMLSIZE);
   if (pend) {   // s73: pending = bracketed, not inverted
     char b[24] = "[";
     strncat(b, ueconn::NAME[shown], sizeof(b) - 3);
     strcat(b, "]");
     // s75: "[UltraEdge (Serial)]" (89 px) has no room for the brackets: shown bare, still not inverted
-    lcdDrawText(LCD_W - 2, 18, getTextWidth(b, 0, SMLSIZE) <= LCD_W - 44 ? b : ueconn::NAME[shown], RIGHT | SMLSIZE);
+    lcdDrawText(LCD_W - 2, yC, getTextWidth(b, 0, SMLSIZE) <= LCD_W - 44 ? b : ueconn::NAME[shown], RIGHT | SMLSIZE);
   }
-  else lcdDrawText(LCD_W - 2, 18, ueconn::NAME[now], RIGHT | INVERS | SMLSIZE);
-  lcdDrawText(2, 25, "Default:", SMLSIZE);
-  lcdDrawText(LCD_W - 2, 25, ueconn::NAME[saved], RIGHT | SMLSIZE);
-  lcdDrawText(LCD_W / 2, 33, pend ? pend : s_ueConnMsg ? s_ueConnMsg : ueconn::status(now), CENTERED | SMLSIZE);
+  else lcdDrawText(LCD_W - 2, yC, ueconn::NAME[now], RIGHT | (s_ueRow == UE_ROW_CONNECT ? INVERS : 0) | SMLSIZE);
+  lcdDrawText(2, yD, "Default:", SMLSIZE);
+  lcdDrawText(LCD_W - 2, yD, ueconn::NAME[saved], RIGHT | SMLSIZE);
+  if (phones) {
+    lcdDrawText(2, 30, "Pair a phone", SMLSIZE | (s_ueRow == UE_ROW_PAIR ? INVERS : 0));
+    lcdDrawText(LCD_W - 2, 30, "Forget phones", RIGHT | SMLSIZE | (s_ueRow == UE_ROW_FORGET ? INVERS : 0));
+  }
+  // R-BAY-EXT-RF-OFF: "Ext RF set to None (kept)" / "Ext RF restored" / "Model live: link off first" for 5 s
+  const char* note = ueconn::noteNow();
+  // R-BL-BONDSAFE: "ENT again: forget phones" while asking, then the 2-minute status after an action
+  const char* ask = s_ueForget.active(g_tmr10ms) ? "ENT again: forget phones" : nullptr;
+  const char* pair = ueconn::pairStatus(true);
+  lcdDrawText(LCD_W / 2, yS, pend ? pend : ask ? ask : s_ueConnMsg ? s_ueConnMsg : note ? note : pair ? pair : ueconn::status(now),
+              CENTERED | SMLSIZE);
   // Identity (s28, s38) on two lines to make room for the status line.
-  lcdDrawText(LCD_W / 2, 40, "UE " UE_FW_VERSION UE_SCREEN_VARIANT, CENTERED | SMLSIZE);
-  lcdDrawText(LCD_W / 2, 47, UE_GIT " " UE_BUILD_DATE " " GIT_STR, CENTERED | SMLSIZE);
-  lcdDrawText(LCD_W / 2, 56, "ENT next  long:save  EXIT", CENTERED | SMLSIZE);
+  lcdDrawText(LCD_W / 2, yI, "UE " UE_FW_VERSION UE_SCREEN_VARIANT, CENTERED | SMLSIZE);
+  lcdDrawText(LCD_W / 2, yG, UE_GIT " " UE_BUILD_DATE " " GIT_STR, CENTERED | SMLSIZE);
+  lcdDrawText(LCD_W / 2, yH, s_ueRow == UE_ROW_PAIR ? "ENT pair a phone  EXIT" : s_ueRow == UE_ROW_FORGET ? "ENT forget phones  EXIT"
+                                                                                  : "ENT next  long:save  EXIT", CENTERED | SMLSIZE);
 #else
   if (event == EVT_KEY_BREAK(KEY_EXIT) || event == EVT_KEY_LONG(KEY_EXIT)) {
     killEvents(event);

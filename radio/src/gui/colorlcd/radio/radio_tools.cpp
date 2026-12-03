@@ -23,6 +23,7 @@
 
 #include <algorithm>
 
+#include "button.h"
 #include "hal/module_port.h"
 #include "lua/lua_api.h"
 #include "edgetx.h"
@@ -41,8 +42,10 @@ inline bool tool_compare_nocase(const ToolEntry& first, const ToolEntry& second)
   return strcasecmp(first.label.c_str(), second.label.c_str()) < 0;
 }
 
-#if defined(LUA)
+// Stays empty when Lua is not built
 std::vector<ToolEntry> luaTools;
+
+#if defined(LUA)
 static bool luaToolsLoaded = false;
 
 static void run_lua_tool(const std::string& path)
@@ -50,7 +53,7 @@ static void run_lua_tool(const std::string& path)
   char toolPath[FF_MAX_LFN + 1];
   strncpy(toolPath, path.c_str(), sizeof(toolPath) - 1);
   *((char*)getBasename(toolPath) - 1) = '\0';
-  f_chdir(toolPath);
+  etxChdir(toolPath);
 
   luaExecStandalone(path.c_str());
 }
@@ -84,17 +87,7 @@ void loadLuaTools()
 
         char path[FF_MAX_LFN + 1] = SCRIPTS_TOOLS_PATH "/";
         strcat(path, fno.fname);
-        if (inFolder) {
-          // check if .lua with same name exists - skip folder to avoid duplicate entries
-          auto plen = strlen(path);
-          strcat(path, ".lua");
-          if (f_stat(path, nullptr) == FR_OK)
-            continue;
-          path[plen] = 0;
-          strcat(path, "/main.lua");
-          if (f_stat(path, nullptr) != FR_OK)
-            continue;
-        }
+        if (!resolveRadioScriptTool(path, inFolder)) continue;
 
         if (isRadioScriptTool(path)) {
           char toolName[RADIO_TOOL_NAME_MAXLEN + 1] = {0};
@@ -125,6 +118,9 @@ static void scanLuaTools(std::list<ToolEntry>& scripts)
   for (auto t : luaTools)
     scripts.emplace_back(t);
 }
+#else
+void unloadLuaTools() {}
+void loadLuaTools() {}
 #endif
 
 const ToolEntry* getLuaTool(int n)
@@ -288,6 +284,8 @@ void RadioToolsPage::checkEvents()
   PageGroupItem::checkEvents();
 }
 
+__attribute__((weak)) void customUITools(std::list<ToolEntry>& tools) {}
+
 void RadioToolsPage::rebuild(Window* window)
 {
   window->clear();
@@ -364,6 +362,9 @@ void RadioToolsPage::rebuild(Window* window)
 #if defined(LUA)
   scanLuaTools(tools);
 #endif
+
+  // Radio specific tools
+  customUITools(tools);
 
   tools.sort(tool_compare_nocase);
 

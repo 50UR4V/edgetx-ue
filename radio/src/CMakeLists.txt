@@ -1,9 +1,9 @@
 include(CMakeForceCompiler)
 include(Bitmaps)
 
-set(PCB_TYPES X9LITE X9LITES X7 XLITE XLITES X9D X9D+ X9E X10 X12S PL18 T15PRO ST16 PA01 TX15 GX15 TX16SMK3 T22 V12)
-set(RADIO_LANGUAGES CN CZ DA DE EN ES FI FR HE HU IT JP KO NL PL PT RU SE SK TW UA)
-set(TTS_LANGUAGES CN CZ DA DE EN ES FI FR HE HU IT JP KO NL PL PT RU SE SK TW UA)
+set(PCB_TYPES X9LITE X9LITES X7 XLITE XLITES X9D X9D+ X9E X10 X12S PL18 T15PRO T15H7 T18H7 ST16 PA01 TX15 GX15 GX10 TX16SMK3 T22 V12 H17 V15)
+set(RADIO_LANGUAGES AR CN CZ DA DE EN ES FI FR HE IT JP KO NL PL PT RU SE SK TW UA)
+set(TTS_LANGUAGES AR CN CZ DA DE EN ES FI FR HE HU IT JP KO NL PL PT RU SE SK TW UA)
 
 set(PCB "X9D+" CACHE STRING "Radio type, one of: ${PCB_TYPES}")
 set_property(CACHE PCB PROPERTY STRINGS ${PCB_TYPES})
@@ -14,7 +14,6 @@ set(POPUP_LEVEL 2 CACHE STRING "Popup level")
 
 option(HELI "Heli menu" ON)
 option(FLIGHT_MODES "Flight Modes" ON)
-option(CURVES "Curves" ON)
 option(GVARS "Global variables" ON)
 option(GUI "GUI enabled" ON)
 option(UI_COMPANION "UltraEdge: drop native config-editor menus/audio/voice/haptic (phone is the UI/UX)" OFF)
@@ -68,11 +67,6 @@ else()
   option(ALL_LANGUAGES "Enable runtime language selection" OFF)
 endif()
 
-if(PCB STREQUAL X7 AND PCBREV STREQUAL LR3PRO)
-  option(POWER_LED_BLUE  "Override Power LED to be normally Blue" ON)
-else()
-  option(POWER_LED_BLUE  "Override Power LED to be normally Blue" OFF)
-endif()
 
 # since we reset all default CMAKE compiler flags for firmware builds, provide an alternate way for user to specify additional flags.
 set(FIRMWARE_C_FLAGS "" CACHE STRING "Additional flags for firmware target c compiler (note: all CMAKE_C_FLAGS[_*] are ignored for firmware/bootloader).")
@@ -94,6 +88,10 @@ elseif(PCB STREQUAL PL18)
   include(targets/pl18/CMakeLists.txt)
 elseif(PCB STREQUAL T15PRO)
   include(targets/t15pro/CMakeLists.txt)
+elseif(PCB STREQUAL T15H7)
+  include(targets/t15h7/CMakeLists.txt)
+elseif(PCB STREQUAL T18H7)
+  include(targets/t18h7/CMakeLists.txt)
 elseif(PCB STREQUAL ST16)
   include(targets/st16/CMakeLists.txt)
   elseif(PCB STREQUAL C14)
@@ -101,15 +99,21 @@ elseif(PCB STREQUAL ST16)
 elseif(PCB STREQUAL PA01)
   include(targets/pa01/CMakeLists.txt)
 elseif(PCB STREQUAL V12)
-  include(targets/v12/CMakeLists.txt)
+  include(targets/hrs/v12/CMakeLists.txt)
+elseif(PCB STREQUAL V15)
+  include(targets/hrs/v15/CMakeLists.txt)
 elseif(PCB STREQUAL TX15)
   include(targets/tx15/CMakeLists.txt)
 elseif(PCB STREQUAL GX15)
   include(targets/gx15/CMakeLists.txt)
 elseif(PCB STREQUAL TX16SMK3)
     include(targets/tx16smk3/CMakeLists.txt)
+elseif(PCB STREQUAL H17)
+  include(targets/h17/CMakeLists.txt)
 elseif(PCB STREQUAL T22)
   include(targets/t22/CMakeLists.txt)
+elseif(PCB STREQUAL GX10)
+  include(targets/gx10/CMakeLists.txt)
 elseif(PCB STREQUAL STM32H7S78_DK)
   include(targets/stm32h7s78-dk/CMakeLists.txt)
 elseif(PCB STREQUAL X9E OR PCB STREQUAL X9D+ OR PCB STREQUAL X9D OR PCB STREQUAL X7 OR PCB STREQUAL X9LITE OR PCB STREQUAL X9LITES OR PCB STREQUAL XLITE OR PCB STREQUAL XLITES)
@@ -200,6 +204,10 @@ if(USB_COMPANION)
   # `option(USB_SERIAL ... OFF)` and drives every `if(... USB_SERIAL)` gate. (ADR-0012)
   set(USB_SERIAL ON CACHE BOOL "UltraEdge companion requires USB serial (CDC/VCP)" FORCE)
   set(SRC ${SRC} thirdparty/ultraedge/companion_emit.cpp)
+  # UltraEdge 3.x port: the overlay is written against EdgeTX 2.12; this shim maps the names main renamed, so the
+  # overlay file itself stays identical to the live UltraEdge repo (firmware/v5 in the UltraEdge project).
+  set_source_files_properties(thirdparty/ultraedge/companion_emit.cpp PROPERTIES
+    COMPILE_OPTIONS "-include;${CMAKE_CURRENT_LIST_DIR}/thirdparty/ultraedge/compat/ue3x_compat.h")
   # module dir on the include path so companion_emit.cpp finds "protocol.h"
   # (established before add_executable(firmware) to be unambiguous for reviewers).
   include_directories(thirdparty/ultraedge)
@@ -209,6 +217,7 @@ set(HW_DESC_JSON ${FLAVOUR}.json)
 
 # Generate files from radio JSON
 AddHWGenTarget(${HW_DESC_JSON} hal_settings hal_settings.h)
+AddHWGenTarget(${HW_DESC_JSON} hal_pwm_sticks hal_pwm_sticks.h)
 
 AddHWGenTarget(${HW_DESC_JSON} hal_keys hal_keys.inc)
 AddHWGenTarget(${HW_DESC_JSON} hal_adc_inputs hal_adc_inputs.inc)
@@ -218,6 +227,7 @@ AddHWGenTarget(${HW_DESC_JSON} yaml_inputs yaml_inputs.inc)
 AddHWGenTarget(${HW_DESC_JSON} lua_inputs lua_inputs.inc)
 AddHWGenTarget(${HW_DESC_JSON} lua_mixsrc lua_mixsrc.inc)
 AddHWGenTarget(${HW_DESC_JSON} lua_keys lua_keys.inc)
+AddHWGenTarget(${HW_DESC_JSON} lua_leds lua_leds.inc)
 
 AddHWGenTarget(${HW_DESC_JSON} stm32_keys stm32_keys.inc)
 AddHWGenTarget(${HW_DESC_JSON} stm32_switches stm32_switches.inc)
@@ -228,9 +238,10 @@ AddHWGenTarget(${HW_DESC_JSON} simu_keys simu_keys.inc)
 AddHWGenTarget(${HW_DESC_JSON} simu_switches simu_switches.inc)
 
 AddHWGenTarget(${HW_DESC_JSON} hal_keys_lock hal_keys_lock.h)
+AddHWGenTarget(${HW_DESC_JSON} hal_usb_descriptor usb_descriptor.h)
 
-add_dependencies(board hal_settings hal_keys hal_keys_lock hal_adc_inputs stm32_keys stm32_switches stm32_adc_inputs stm32_pwm_inputs yaml_inputs lua_inputs lua_mixsrc lua_keys)
-add_dependencies(board_bl hal_settings hal_keys stm32_keys)
+add_dependencies(board hal_settings hal_pwm_sticks hal_keys hal_keys_lock hal_adc_inputs stm32_keys stm32_switches stm32_adc_inputs stm32_pwm_inputs yaml_inputs lua_inputs lua_mixsrc lua_keys lua_leds)
+add_dependencies(board_bl hal_settings hal_pwm_sticks hal_keys stm32_keys)
 
 
 include(hal/CMakeLists.txt)
@@ -266,9 +277,11 @@ if(UE_BAYLINK AND NOT UE_BAY_ROUTE_A AND INTERNAL_MODULE_PXX1)
   add_definitions(-DUE_BAY_HD_INT_SPORT)
 endif()
 
-# Generate hardware definitions from hal.h
-# Must be after all add_definitions() so the preprocessor sees all flags
-AddHardwareDefTarget(${HW_DESC_JSON})
+# Dump the macros hal.h defines (<flavour>.json.h), e.g. to compare hardware
+# config between builds. The hw_defs JSON files are maintained by hand.
+# Deferred to the end of this directory so the preprocessor sees all flags,
+# including those added further down (e.g. BLUETOOTH)
+cmake_language(DEFER CALL AddHardwareDefTarget ${HW_DESC_JSON})
 add_custom_target(hardware_defs DEPENDS ${HW_DESC_JSON}.h)
 
 include_directories(targets/${TARGET_DIR} ${THIRDPARTY_DIR})
@@ -277,19 +290,32 @@ if(NATIVE_BUILD)
   include_directories(targets/simu)
 endif()
 
+if(NOT TRANSLATIONS IN_LIST RADIO_LANGUAGES)
+  message(FATAL_ERROR "Unknown TRANSLATIONS '${TRANSLATIONS}', must be one of: ${RADIO_LANGUAGES}")
+endif()
+
 foreach(LANGUAGE ${RADIO_LANGUAGES})
   if(TRANSLATIONS STREQUAL ${LANGUAGE})
     add_definitions(-DTRANSLATIONS_${LANGUAGE} -DTRANSLATIONS="${LANGUAGE}")
   endif()
 endforeach()
 
-set(RTL_LANGUAGES HE)
+set(RTL_LANGUAGES AR HE)
 if(TRANSLATIONS IN_LIST RTL_LANGUAGES)
   set(TRANSLATION_IS_RTL 1)
 else()
   set(TRANSLATION_IS_RTL 0)
 endif()
 add_definitions(-DTRANSLATION_IS_RTL=${TRANSLATION_IS_RTL})
+
+# Languages whose letters change shape with position (Arabic script)
+set(AP_LANGUAGES AR)
+if(TRANSLATIONS IN_LIST AP_LANGUAGES)
+  set(TRANSLATION_NEEDS_AP 1)
+else()
+  set(TRANSLATION_NEEDS_AP 0)
+endif()
+add_definitions(-DTRANSLATION_NEEDS_AP=${TRANSLATION_NEEDS_AP})
 
 set(SRC ${SRC} debug.cpp)
 
@@ -342,10 +368,7 @@ if(FLIGHT_MODES)
   add_definitions(-DFLIGHT_MODES)
 endif()
 
-if(CURVES)
-  add_definitions(-DCURVES)
-  set(SRC ${SRC} curves.cpp)
-endif()
+set(SRC ${SRC} curves.cpp)
 
 if(GVARS)
   add_definitions(-DGVARS)
@@ -571,6 +594,7 @@ endif()
 set(SRC
   ${SRC}
   edgetx.cpp
+  warning_checks.cpp
   datastructs_model.cpp
   datastructs_radio.cpp
   functions.cpp
@@ -578,6 +602,9 @@ set(SRC
   switches.cpp
   analogs.cpp
   mixes.cpp
+  expos.cpp
+  customfn.cpp
+  model_arena.cpp
   mixer.cpp
   mixer_scheduler.cpp
   stamp.cpp
@@ -591,22 +618,33 @@ set(SRC
   sbus.cpp
   input_mapping.cpp
   inactivity_timer.cpp
+  notices.cpp
+  alerts.cpp
   tasks/mixer_task.cpp
+  )
+
+# Not GUI code, although the screens are their main user: key and trim
+# scanning, integer maths, the strings used in logs and source names, and
+# the "is this source / switch available on this radio" helpers.
+set(SRC
+  ${SRC}
+  keys.cpp
+  maths.cpp
+  translations/translations.cpp
+  cfn_sort.cpp
+  gui/gui_common.cpp
   )
 
 if(GUI)
   add_definitions(-DGUI)
-  set(SRC
-    ${SRC}
-    keys.cpp
-    maths.cpp
-    translations/translations.cpp
-    cfn_sort.cpp
-    gui/gui_common.cpp
-    )
   foreach(FILE ${GUI_SRC})
     set(SRC ${SRC} gui/${GUI_DIR}/${FILE})
   endforeach()
+else()
+  if(LUA OR LUA_MIXER)
+    message(FATAL_ERROR "GUI=NO needs LUA=NO and LUA_MIXER=NO: the Lua API draws on the LCD")
+  endif()
+  set(SRC ${SRC} gui/none/nogui.cpp)
 endif()
 
 if(AUDIO)
@@ -617,6 +655,7 @@ if(ALL_LANGUAGES)
   add_definitions(-DALL_LANGS)
   set(SRC
     ${SRC}
+    translations/sim/lang_ar.cpp
     translations/sim/lang_cn.cpp
     translations/sim/lang_cz.cpp
     translations/sim/lang_da.cpp
@@ -634,6 +673,7 @@ if(ALL_LANGUAGES)
     translations/sim/lang_pt.cpp
     translations/sim/lang_ru.cpp
     translations/sim/lang_se.cpp
+    translations/sim/lang_sk.cpp
     translations/sim/lang_tw.cpp
     translations/sim/lang_ua.cpp
   )
@@ -646,9 +686,6 @@ if(USBJ_EX)
   )
 endif()
 
-if(POWER_LED_BLUE)
-  add_definitions(-DPOWER_LED_BLUE)
-endif()
 
 foreach(FILE ${TARGET_SRC})
   set(SRC targets/${TARGET_DIR}/${FILE} ${SRC})
@@ -695,8 +732,8 @@ if(NATIVE_BUILD)
     os/timer_native.cpp
   )
   add_dependencies(radiolib_native ${RADIO_DEPENDENCIES}
-    hal_settings hal_keys hal_keys_lock hal_adc_inputs
-    yaml_inputs lua_inputs lua_mixsrc lua_keys)
+    hal_settings hal_pwm_sticks hal_keys hal_keys_lock hal_adc_inputs
+    yaml_inputs lua_inputs lua_mixsrc lua_keys lua_leds)
   set_property(TARGET radiolib_native PROPERTY POSITION_INDEPENDENT_CODE ON)
 
   add_subdirectory(targets/simu)
@@ -755,7 +792,7 @@ if(SDRAM)
   # Target with SDRAM do not need a custom allocator for now
   # as the custom allocator has alignement issues
   message("Target has SDRAM, do not use BIN_ALLOCATOR")
-else()
+elseif(LUA)
   # Nano's malloc does work well with lua, use our own
   add_definitions(-DUSE_CUSTOM_ALLOCATOR)
   set(SRC ${SRC} lua/custom_allocator.cpp)
@@ -798,7 +835,24 @@ endif()
 
 set(LINKER_SCRIPT firmware.ld)
 
-if(USE_FW_LTO)
+# LTO for the firmware: AUTO enables it on 512KB STM32F4 targets
+# (STM32F4xxxE), which are otherwise too tight on flash.
+set(USE_FW_LTO AUTO CACHE STRING "Use LTO to compile firmware (AUTO, ON, OFF)")
+set_property(CACHE USE_FW_LTO PROPERTY STRINGS AUTO ON OFF)
+
+if(USE_FW_LTO STREQUAL AUTO)
+  if(CPU_TYPE_FULL MATCHES "^STM32F4.*xE$")
+    set(FW_LTO ON)
+  else()
+    set(FW_LTO OFF)
+  endif()
+elseif(USE_FW_LTO)
+  set(FW_LTO ON)
+else()
+  set(FW_LTO OFF)
+endif()
+
+if(FW_LTO)
   message("-- Use LTO to compile firmware")
   target_compile_options(firmware PRIVATE -flto)
   target_link_options(firmware PRIVATE -Wl,-u,SystemCoreClockUpdate)
@@ -912,17 +966,38 @@ else()
 endif()
 
 if(CPU_FAMILY STREQUAL STM32)
-  add_custom_target(flash
-    COMMAND dfu-util --alt 0 --dfuse-address 0x08000000:leave -d 0483:df11 -D firmware.bin
-    DEPENDS firmware
-    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
-    )
+  # FIRMWARE_QSPI boards can only be firmware-flashed via flash-uf2 below;
+  # the bootloader doesn't expose external QSPI/XSPI flash as a DFU segment.
+  if(NOT FIRMWARE_QSPI)
+    add_custom_target(flash
+      COMMAND ${CMAKE_COMMAND}
+              -DRDFU_SUBCOMMAND=write -DRDFU_VENDOR=0483 -DRDFU_PRODUCT=df11
+              -DRDFU_START_ADDRESS=0x08000000 -DRDFU_FILE=firmware.bin
+              -P ${CMAKE_SOURCE_DIR}/cmake/RunRdfuCli.cmake
+      DEPENDS firmware
+      WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+      )
+  endif()
 
   add_custom_target(flash-bl
-    COMMAND dfu-util --alt 0 --dfuse-address 0x08000000:leave -d 0483:df11 -D bootloader.bin
+    COMMAND ${CMAKE_COMMAND}
+            -DRDFU_SUBCOMMAND=write -DRDFU_VENDOR=0483 -DRDFU_PRODUCT=df11
+            -DRDFU_START_ADDRESS=0x08000000 -DRDFU_FILE=bootloader.bin
+            -P ${CMAKE_SOURCE_DIR}/cmake/RunRdfuCli.cmake
     DEPENDS bootloader
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
     )
+
+  if(FIRMWARE_FORMAT_UF2)
+    add_custom_target(flash-uf2
+      COMMAND ${CMAKE_COMMAND}
+              -DRDFU_SUBCOMMAND=write -DRDFU_VENDOR=0483 -DRDFU_PRODUCT=df11
+              -DRDFU_FILE=firmware.uf2
+              -P ${CMAKE_SOURCE_DIR}/cmake/RunRdfuCli.cmake
+      DEPENDS firmware
+      WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+      )
+  endif()
 
   add_custom_target(flash-jtag
     COMMAND st-flash --reset write firmware.bin 0x8000000

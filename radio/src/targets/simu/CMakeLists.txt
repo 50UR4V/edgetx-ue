@@ -29,6 +29,7 @@ set(SIMU_DRIVERS
   simufatfs.cpp
   simudisk.cpp
   simulcd.cpp
+  simutree.cpp
   audio_driver.cpp
   switch_driver.cpp
   adc_driver.cpp
@@ -47,7 +48,7 @@ add_library(simu_drivers OBJECT EXCLUDE_FROM_ALL
   ${SIMU_DRIVERS}
 )
 
-add_dependencies(simu_drivers simu_keys simu_switches hal_settings hal_keys hal_keys_lock hal_adc_inputs lua_inputs lua_mixsrc lua_keys yaml_inputs)
+add_dependencies(simu_drivers simu_keys simu_switches hal_settings hal_pwm_sticks hal_keys hal_keys_lock hal_adc_inputs lua_inputs lua_mixsrc lua_keys yaml_inputs)
 
 get_property(SIMU_SRC_OPTIONS
   TARGET radiolib_native
@@ -93,6 +94,14 @@ if(WASI)
 
   target_compile_options(radiolib_native PUBLIC ${WASI_COMPILE_OPTIONS})
   target_compile_options(simu_drivers PUBLIC ${WASI_COMPILE_OPTIONS})
+
+  option(USE_PCH "Precompile the standard library headers" ON)
+  if(USE_PCH)
+    target_precompile_headers(radiolib_native PRIVATE
+      "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/pch_std.h>"
+    )
+    target_precompile_headers(simu_drivers REUSE_FROM radiolib_native)
+  endif()
 
   add_executable(wasi-module EXCLUDE_FROM_ALL
     ${SIMU_SRC}

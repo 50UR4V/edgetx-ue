@@ -43,6 +43,15 @@ bool mixerTaskStarted();
 //
 void mixerTaskStart();
 
+// The start belongs to the pre-flight checks (warning_checks.h) while they
+// hold the RF off: mixerTaskStart() and pulsesStart() then return without
+// starting anything, whoever calls them (a model reload when USB mass storage
+// is left, a module restart, the stop/start pair around a model edit), and
+// the checks start the mixer themselves once they have passed. Only the
+// checks call this.
+void mixerTaskHoldStart(bool hold);
+bool mixerTaskStartHeld();
+
 // stop the mixer (without exiting). It can be restarted at
 // any moment with `mixerTaskStart()`.
 //
@@ -63,9 +72,23 @@ bool mixerTaskRunning();
 //
 // Lock / unlock functions: use with care!
 //
+// The mixer holds this lock for a whole cycle, so whoever holds it knows the
+// mixer is between cycles. The task that holds it may take it again (it
+// counts), and before the mixer task exists the functions do nothing.
+//
 void mixerTaskLock();
 void mixerTaskUnlock();
 
 // returns true if the lock could be acquired
 bool mixerTaskTryLock();
+
+// Keeps the mixer out for the length of a scope. Anything that moves model
+// data the mixer reads (the model arena does, on every insert, delete, grow
+// and trim) holds one.
+struct MixerExclusion {
+  MixerExclusion() { mixerTaskLock(); }
+  ~MixerExclusion() { mixerTaskUnlock(); }
+  MixerExclusion(const MixerExclusion&) = delete;
+  MixerExclusion& operator=(const MixerExclusion&) = delete;
+};
 

@@ -33,6 +33,10 @@
 #include "tasks.h"
 #include "tasks/mixer_task.h"
 
+#if defined(SIMU)
+#include "targets/simu/simulib.h"
+#endif
+
 #if defined(COLORLCD)
 #include "startup_shutdown.h"
 #endif
@@ -58,11 +62,17 @@ extern "C" void ueFastSticksTick();     // s65: one sticks-only frame, at most e
 bool perMainEnabled = true;
 #endif
 
+__attribute__((weak)) void customShutdownActions() {}
+
 static void menusTask()
 {
   edgeTxInit();
 
   mixerTaskInit();
+
+#if defined(SIMU)
+  simuInitDone = true;
+#endif
 
 #if defined(COLORLCD) && defined(RTC_BACKUP_RAM)
   if (UNEXPECTED_SHUTDOWN())
@@ -82,6 +92,9 @@ static void menusTask()
   while (pwrCheck() != e_power_off) {
 #endif
     time_point_t next_tick = time_point_now();
+#if defined(SIMU)
+    simuMenusTaskHook();
+#endif
     DEBUG_TIMER_START(debugTimerPerMain);
 #if defined(COLORLCD) && defined(CLI)
     if (perMainEnabled) {
@@ -114,6 +127,10 @@ static void menusTask()
   drawSleepBitmap();
 #endif
   edgeTxClose();
+
+  // Radio specific shutdown actions
+  customShutdownActions();
+
   boardOff();
 }
 
@@ -182,6 +199,8 @@ static void timer1msStart()
 void tasksStart()
 {
   mutex_create(&audioMutex);
+
+  telemetryQueuesInit();
 
 #if defined(CLI) && !defined(SIMU)
   cliStart();

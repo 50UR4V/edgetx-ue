@@ -19,22 +19,34 @@
  * GNU General Public License for more details.
  */
 
-#include "edgetx.h"
+#include "edgetx_core.h"
+#include "notices.h"
+#include "tasks/mixer_task.h"
 
-extern int32_t getSourceNumFieldValue(int16_t val, int16_t min, int16_t max);
+extern int32_t getSourceNumFieldValue(const ValueOrSource& vos, int16_t min, int16_t max);
 
 constexpr int DEFAULT_POINTS = 5;
 constexpr int STD_CURVE_POINTS(int p) { return p + DEFAULT_POINTS; }
 constexpr int CUSTOM_CURVE_POINTS(int p) { return 2 * p + (2 * DEFAULT_POINTS - 2); }
 
-int8_t * curveEnd[MAX_CURVES];
+// Where each curve's points end, as an offset from curvePointsBase(). An
+// offset, not an address: the points section moves whenever a section before
+// it changes size (a mix, input or curve header is added or removed), and the
+// whole arena moves when it grows. An address kept here went stale then.
+static uint16_t curveEnd[MAX_CURVES_HARD];
+static uint32_t curveUsedFlags[(MAX_CURVES_HARD + 31) / 32];
+
+uint16_t getCurveCount()
+{
+  return g_modelArena.sectionCount(ARENA_CURVES);
+}
 
 uint8_t getCurvePoints(uint8_t index)
 {
-  if (index >= MAX_CURVES)
+  if (index >= MAX_CURVES || index >= getCurveCount())
     return 0;
 
-  const auto& curve = g_model.curves[index];
+  const auto& curve = *curveHeaderAddress(index);
   if (curve.type == CURVE_TYPE_STANDARD)
     return STD_CURVE_POINTS(curve.points);
   else if (curve.type == CURVE_TYPE_CUSTOM)
@@ -46,48 +58,72 @@ uint8_t getCurvePoints(uint8_t index)
 void loadCurves()
 {
   bool showWarning= false;
-  int8_t * tmp = g_model.points;
-  for (int i=0; i<MAX_CURVES; i++) {
-    switch (g_model.curves[i].type) {
-      case CURVE_TYPE_STANDARD:
-        tmp += STD_CURVE_POINTS(g_model.curves[i].points);
-        break;
-      case CURVE_TYPE_CUSTOM:
-        tmp += CUSTOM_CURVE_POINTS(g_model.curves[i].points);
-        break;
-      default:
-        TRACE("Wrong curve type! Fixing...");
-        g_model.curves[i].type = CURVE_TYPE_STANDARD;
-        tmp += STD_CURVE_POINTS(g_model.curves[i].points);
-        break;
-    }
-    // Older version did not check if we exceeded the array
-    int8_t * maxend = &g_model.points[MAX_CURVE_POINTS - 2*(MAX_CURVES-i-1)];
-    if (tmp > maxend) {
-      tmp = maxend;
-      g_model.curves[i].type=CURVE_TYPE_STANDARD;
-      g_model.curves[i].points=-3;
-      showWarning=true;
-    }
-    curveEnd[i] = tmp;
+  // offsets from curvePointsBase(), not addresses: making room below can
+  // move the arena
+  uint16_t ofs = 0;
+  uint16_t count = getCurveCount();
+  memset(curveUsedFlags, 0, sizeof(curveUsedFlags));
 
+  for (int i=0; i<MAX_CURVES; i++) {
+    if (i < (int)count) {
+      CurveHeader* crv = curveHeaderAddress(i);
+      // a curve has 2 to 17 points; anything else is not a curve
+      if (crv->points < MIN_POINTS_PER_CURVE - DEFAULT_POINTS ||
+          crv->points > MAX_POINTS_PER_CURVE - DEFAULT_POINTS) {
+        crv->points = 0;
+        showWarning = true;
+      }
+      uint16_t start = ofs;
+      ofs += getCurvePoints(i);
+
+      // Older version did not check if we exceeded the array
+      uint16_t maxend = MAX_CURVE_POINTS - 2*(MAX_CURVES-i-1);
+      if (ofs > maxend) {
+        ofs = maxend;
+        crv->type=CURVE_TYPE_STANDARD;
+        crv->points=-3;
+        showWarning=true;
+      }
+
+      // The points section must hold every point the headers describe: it
+      // is shorter in a file written without its trailing zero points. With
+      // no room left for them, this curve and those after it do not exist.
+      if (!g_modelArena.ensureSectionCapacity(ARENA_POINTS, ofs)) {
+        g_modelArena.trimSectionTo(ARENA_CURVES, i);
+        count = i;
+        ofs = start;
+        showWarning = true;
+      }
+      // Mark curve used if header or points are non-zero
+      else if (!is_memclear(curveHeaderAddress(i), sizeof(CurveHeader)) ||
+               !is_memclear(curvePointsBase() + start, ofs - start)) {
+        curveUsedFlags[i / 32] |= (1u << (i % 32));
+      }
+    }
+    curveEnd[i] = ofs;
   }
   if (showWarning) {
-    POPUP_WARNING("Invalid curve data repaired", "check your curves, logic switches");
+    noticePost(ALERT_CURVES_REPAIRED, NOTICE_CAUTION);
   }
 }
 
 int8_t * curveAddress(uint8_t idx)
 {
-  return idx==0 ? g_model.points : curveEnd[idx-1];
+  return curvePointsBase() + (idx == 0 ? 0 : curveEnd[idx - 1]);
+}
+
+int8_t * curvePointsBase()
+{
+  return reinterpret_cast<int8_t*>(
+      g_modelArena.sectionBase(ARENA_POINTS));
 }
 
 static void curveMove_unsafe(uint8_t index, int8_t shift)
 {
   int8_t* src = curveAddress(index+1);
   int8_t* dst = src + shift;
-  size_t points = curveEnd[MAX_CURVES-1] - curveEnd[index]
-    + getCurvePoints(MAX_CURVES-1); // points in the last curve
+  // the points of every curve after this one (curveEnd[] is cumulative)
+  size_t points = curveEnd[MAX_CURVES-1] - curveEnd[index];
 
   memmove(dst, src, points);
   if (shift < 0) {
@@ -100,15 +136,34 @@ static void curveMove_unsafe(uint8_t index, int8_t shift)
   }
 }
 
+// Give curve `index` room for `shift` more points (fewer if negative). The
+// points of the curves after it move, and the points section grows or
+// shrinks with them: it holds exactly the points of the curves in it, so a
+// curve that gained points without this wrote over the start of the next
+// section (the logical switches). Growing can move the whole arena: callers
+// fetch curveAddress() and curveHeaderAddress() again afterwards.
+static bool curveResize(uint8_t index, int8_t shift)
+{
+  MixerExclusion mixerOut;
+  uint16_t used = curveEnd[MAX_CURVES-1];
+  if (used + shift > MAX_CURVE_POINTS) return false;
+  if (shift > 0 &&
+      !g_modelArena.ensureSectionCapacity(ARENA_POINTS, used + shift))
+    return false;
+
+  curveMove_unsafe(index, shift);
+
+  if (shift < 0) g_modelArena.trimSectionTo(ARENA_POINTS, used + shift);
+  return true;
+}
+
 bool moveCurve(uint8_t index, int8_t shift)
 {
-  if (curveEnd[MAX_CURVES-1] + shift > g_model.points + sizeof(g_model.points)) {
+  if (!curveResize(index, shift)) {
     AUDIO_WARNING2();
     return false;
   }
 
-  curveMove_unsafe(index, shift);
-  
   storageDirty(EE_MODEL);
   return true;
 }
@@ -125,32 +180,87 @@ void resetCustomCurveX(int8_t * points, int noPoints)
   }
 }
 
+bool curveAllocAt(uint8_t index)
+{
+  MixerExclusion mixerOut;
+  if (index >= MAX_CURVES)
+    return false;
+
+  uint16_t oldCount = getCurveCount();
+
+  // Ensure curve header section has enough slots
+  if (!g_modelArena.ensureSectionCapacity(ARENA_CURVES, index + 1))
+    return false;
+
+  // New headers are zero-initialized → type=STANDARD, points=0 → 5 pts each.
+  // Compute total points needed for all curves 0..newCount-1.
+  uint16_t newCount = g_modelArena.sectionCount(ARENA_CURVES);
+  uint16_t totalPoints = 0;
+  for (uint16_t i = 0; i < newCount; i++) {
+    totalPoints += (i < oldCount)
+        ? getCurvePoints(i)
+        : DEFAULT_POINTS;
+  }
+
+  if (!g_modelArena.ensureSectionCapacity(ARENA_POINTS, totalPoints))
+    return false;
+
+  loadCurves();
+  return true;
+}
+
 void curveClear(uint8_t index)
 {
-  if (index >= MAX_CURVES)
+  MixerExclusion mixerOut;
+  // a curve that was never allocated has no header and no points to clear
+  if (index >= getCurveCount())
     return;
-  
-  CurveHeader * curve = &g_model.curves[index];
-  int8_t * curvePoints = curveAddress(index);
 
-  uint8_t nPoints = getCurvePoints(index);
-  memclear(curvePoints, nPoints);
+  // back to the default curve: 5 points, all zero
+  if (!curveResize(index, DEFAULT_POINTS - getCurvePoints(index)))
+    return;
 
-  memclear(curve, sizeof(CurveHeader));
-  uint8_t newPoints = getCurvePoints(index);
-  
-  int8_t shift = newPoints - nPoints;
-  if (shift != 0) {
-    curveMove_unsafe(index, shift);
+  memclear(curveHeaderAddress(index), sizeof(CurveHeader));
+  memclear(curveAddress(index), DEFAULT_POINTS);
+
+  curveUsedFlags[index / 32] &= ~(1u << (index % 32));
+}
+
+static bool curveIsEmpty(const uint8_t* ptr)
+{
+  if (!is_memclear(const_cast<uint8_t*>(ptr), sizeof(CurveHeader)))
+    return false;
+
+  // Compute index from pointer offset into the arena section
+  uint8_t* base = g_modelArena.sectionBase(ARENA_CURVES);
+  uint8_t idx = (ptr - base) / sizeof(CurveHeader);
+  return !isCurveUsed(idx);
+}
+
+void curveTrimTrailing()
+{
+  MixerExclusion mixerOut;
+  uint16_t oldCount = getCurveCount();
+  g_modelArena.trimTrailingEmpty(ARENA_CURVES, curveIsEmpty);
+  uint16_t newCount = getCurveCount();
+
+  if (newCount < oldCount) {
+    // Trim orphaned points belonging to removed trailing curves
+    uint16_t totalPoints = 0;
+    for (uint16_t i = 0; i < newCount; i++)
+      totalPoints += getCurvePoints(i);
+
+    g_modelArena.trimSectionTo(ARENA_POINTS, totalPoints);
+    loadCurves();
   }
 }
 
 void curveMirror(uint8_t index)
 {
-  if (index >= MAX_CURVES)
+  if (index >= getCurveCount())
     return;
   
-  CurveHeader & curve = g_model.curves[index];
+  CurveHeader & curve = *curveHeaderAddress(index);
   int8_t * points = curveAddress(index);
 
   // we only mirror Y axis: X axis does not change
@@ -160,8 +270,14 @@ void curveMirror(uint8_t index)
 
 bool isCurveUsed(uint8_t index)
 {
-  return !is_memclear(&g_model.curves[index], sizeof(CurveHeader)) ||
-         !is_memclear(curveAddress(index), DEFAULT_POINTS);
+  if (index >= getCurveCount())
+    return false;
+  return (curveUsedFlags[index / 32] >> (index % 32)) & 1u;
+}
+
+void setCurveUsed(uint8_t index)
+{
+  curveUsedFlags[index / 32] |= (1u << (index % 32));
 }
 
 #define CUSTOM_POINT_X(points, count, idx) \
@@ -233,7 +349,7 @@ int32_t compute_tangent(CurveHeader* crv, const int8_t* points, int i)
 */
 int16_t hermite_spline(int16_t x, uint8_t idx)
 {
-  CurveHeader &crv = g_model.curves[idx];
+  CurveHeader &crv = *curveHeaderAddress(idx);
   int8_t *points = curveAddress(idx);
   uint8_t count = STD_CURVE_POINTS(crv.points);
   bool custom = (crv.type == CURVE_TYPE_CUSTOM);
@@ -278,7 +394,7 @@ int16_t hermite_spline(int16_t x, uint8_t idx)
 
 int intpol(int x, uint8_t idx) // -100, -75, -50, -25, 0 ,25 ,50, 75, 100
 {
-  CurveHeader& crv = g_model.curves[idx];
+  CurveHeader& crv = *curveHeaderAddress(idx);
   int8_t* points = curveAddress(idx);
   uint8_t count = STD_CURVE_POINTS(crv.points);
   bool custom = (crv.type == CURVE_TYPE_CUSTOM);
@@ -316,8 +432,7 @@ int intpol(int x, uint8_t idx) // -100, -75, -50, -25, 0 ,25 ,50, 75, 100
 
 int applyCurve(int x, CurveRef & curve)
 {
-  SourceNumVal v;
-  v.rawValue = curve.value;
+  int16_t curveVal = curve.value.numericValue();
 
   switch (curve.type) {
     case CURVE_REF_DIFF:
@@ -337,7 +452,7 @@ int applyCurve(int x, CurveRef & curve)
     }
 
     case CURVE_REF_FUNC:
-      switch (v.value) {
+      switch (curveVal) {
         case CURVE_X_GT0:
           if (x < 0) x = 0; //x|x>0
           return x;
@@ -357,7 +472,7 @@ int applyCurve(int x, CurveRef & curve)
 
     case CURVE_REF_CUSTOM:
     {
-      int curveParam = v.value;
+      int curveParam = curveVal;
       if (curveParam < 0) {
         x = -x;
         curveParam = -curveParam;
@@ -374,10 +489,11 @@ int applyCurve(int x, CurveRef & curve)
 
 int applyCustomCurve(int x, uint8_t idx)
 {
-  if (idx >= MAX_CURVES)
+  // also a curve the model does not have (a reference from a file)
+  if (!getCurvePoints(idx))
     return 0;
 
-  CurveHeader & crv = g_model.curves[idx];
+  CurveHeader & crv = *curveHeaderAddress(idx);
   if (crv.smooth)
     return hermite_spline(x, idx);
   else
@@ -387,7 +503,7 @@ int applyCustomCurve(int x, uint8_t idx)
 point_t getPoint(uint8_t curveIndex, uint8_t index)
 {
   point_t result = {0, 0};
-  CurveHeader & crv = g_model.curves[curveIndex];
+  CurveHeader & crv = *curveHeaderAddress(curveIndex);
   int8_t * points = curveAddress(curveIndex);
   bool custom = (crv.type == CURVE_TYPE_CUSTOM);
   uint8_t count = STD_CURVE_POINTS(crv.points);
@@ -403,31 +519,15 @@ point_t getPoint(uint8_t curveIndex, uint8_t index)
   return result;
 }
 
-#if !defined(COLORLCD)
-point_t getPoint(uint8_t index)
-{
-  point_t result = getPoint(s_currIdxSubMenu, index);
-  result.x = CURVE_CENTER_X + divRoundClosest(result.x * CURVE_SIDE_WIDTH, RESX);
-  result.y = CURVE_CENTER_Y - divRoundClosest(result.y * CURVE_SIDE_WIDTH, RESX);
-  return result;
-}
-
-int applyCurrentCurve(int x)
-{
-  return applyCustomCurve(x, s_currIdxSubMenu);
-}
-#endif
-
 #if defined(COLORLCD)
 char *getCurveRefString(char *dest, size_t len, const CurveRef& curve)
 {
   if (!len) return dest;
   char *s = dest;
 
-  SourceNumVal v;
-  v.rawValue = curve.value;
+  int16_t curveVal = curve.value.numericValue();
 
-  if (v.value != 0) {
+  if (curveVal != 0 || curve.value.isSource) {
     switch (curve.type) {
       case CURVE_REF_DIFF:
         *(s++) = 'D'; if (--len == 0) return dest;
@@ -440,11 +540,12 @@ char *getCurveRefString(char *dest, size_t len, const CurveRef& curve)
         return dest;
 
       case CURVE_REF_FUNC:
-        strAppend(dest, STR_VCURVEFUNC[v.value], len);
+        if (curveVal > 0 && curveVal < CURVE_BASE)
+          strAppend(dest, STR_VCURVEFUNC[curveVal], len);
         return dest;
 
       case CURVE_REF_CUSTOM:
-        return getCurveString(dest, v.value);
+        return getCurveString(dest, curveVal);
     }
   }
 

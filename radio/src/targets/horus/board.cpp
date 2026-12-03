@@ -115,6 +115,10 @@ void boardBLInit()
 #if !defined(BOOT)
 #include "edgetx.h"
 
+#if defined(VOICE_CONTROL_SENSOR)
+  #include "drivers/CI1302.h"
+#endif
+
 #if defined(PCBX12S)
 static void audio_set_rst_pin(bool set)
 {
@@ -239,6 +243,10 @@ void boardInit()
   bluetoothInit(BLUETOOTH_DEFAULT_BAUDRATE, true);
 #endif
 
+#if defined(VOICE_CONTROL_SENSOR)
+  voiceControlInit();
+#endif
+
 #if defined(VIDEO_SWITCH)
   videoSwitchInit();
 #endif
@@ -258,13 +266,7 @@ void boardInit()
   rtcInit(); // RTC must be initialized before rambackupRestore() is called
 #endif
 
-#if !defined(POWER_LED_BLUE)
-  ledBlue();
-#else
-  #if defined(LED_GREEN_GPIO)
-  ledGreen();
-  #endif
-#endif
+  ledBoot();
 
 #if defined(HAS_IMU)
   gyroInit();

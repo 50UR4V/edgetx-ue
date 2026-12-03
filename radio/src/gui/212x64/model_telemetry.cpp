@@ -110,18 +110,6 @@ void onDeleteAllSensorsConfirm(const char * result)
   }
 }
 
-uint8_t getTelemetrySensorCount()
-{
-  uint8_t count = 0;
-
-  for (uint8_t index = 0; index <= MAX_TELEMETRY_SENSORS; index++) {
-    if (isTelemetryFieldAvailable(index)) {
-      count++;
-    }
-  }
-  return count;
-}
-
 void menuModelTelemetry(event_t event)
 {
   MENU(STR_MENUTELEMETRY, menuTabModel, MENU_MODEL_TELEMETRY, HEADER_LINE+ITEM_TELEMETRY_MAX, { HEADER_LINE_COLUMNS SENSORS_ROWS RSSI_ROWS VARIO_ROWS });
@@ -157,7 +145,7 @@ void menuModelTelemetry(event_t event)
         lcdNextPos = TELEM_COL2;
         if (isOld)
           lcdDrawChar(lcdNextPos, y, '[');
-        drawSensorCustomValue(lcdNextPos, y, index, getValue(MIXSRC_FIRST_TELEM+3*index), LEFT);
+        drawSensorCustomValue(lcdNextPos, y, index, getValue(SourceRef_(SOURCE_TYPE_TELEMETRY, 3*index)), LEFT);
         if (isOld)
           lcdDrawChar(lcdLastRightPos, y, ']');
       }
@@ -185,7 +173,7 @@ void menuModelTelemetry(event_t event)
       case ITEM_TELEMETRY_SENSORS_LABEL:
       {
         telemExpandState.sensors = expandableSection(y, STR_TELEMETRY_SENSORS, telemExpandState.sensors, attr, event);
-        uint8_t sensorCount = getTelemetrySensorCount();
+        uint8_t sensorCount = getTelemetrySensorsCount();
         if (sensorCount && !telemExpandState.sensors) {
           lcdDrawChar(TELEM_COL3, y, '(', 0);
           lcdDrawNumber(lcdNextPos, y, sensorCount, 0);
@@ -268,7 +256,7 @@ void menuModelTelemetry(event_t event)
 
       case ITEM_TELEMETRY_VARIO_SOURCE:
         lcdDrawTextIndented(y, STR_SOURCE);
-        drawSource(TELEM_COL2, y, g_model.varioData.source ? MIXSRC_FIRST_TELEM+3*(g_model.varioData.source-1) : 0, attr);
+        drawSource(TELEM_COL2, y, g_model.varioData.source ? SourceRef_(SOURCE_TYPE_TELEMETRY, (uint16_t)(3*(g_model.varioData.source-1))) : SourceRef{}, attr);
         if (attr) {
           g_model.varioData.source = checkIncDec(event, g_model.varioData.source, 0, MAX_TELEMETRY_SENSORS, EE_MODEL|NO_INCDEC_MARKS, isVarioSensorAvailable);
         }
