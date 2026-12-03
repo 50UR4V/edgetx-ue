@@ -1,7 +1,7 @@
 # Flashing UltraEdge firmware v1.3.0
 
-v1.3.0 is the beta firmware for the UltraEdge app **1.8.0** (Google Play open testing); v1.2.2 stays the production
-firmware. Every radio in [`SUPPORTED-RADIOS.md`](SUPPORTED-RADIOS.md) has a file. EdgeTX converts each model on first load and
+v1.3.0 is the firmware for the UltraEdge app **1.8.1** (Google Play). Every radio in
+[`SUPPORTED-RADIOS.md`](SUPPORTED-RADIOS.md) has a file. EdgeTX converts each model on first load and
 keeps a `.bak` copy. Back up your SD card and your current firmware first, and bench-test
 with the propeller off.
 
