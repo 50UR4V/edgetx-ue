@@ -21,16 +21,19 @@ New here? Start at [ultraedge.app](https://ultraedge.app).
 ## Download
 Get the `.bin` (or `.uf2` for H750 radios) for your radio from **[Releases](../../releases)** and follow `FLASHING.md` in that release.
 
-- **v1.3.0** (Latest), for app 1.8.1: files for every radio in
-  [`SUPPORTED-RADIOS.md`](SUPPORTED-RADIOS.md), plus the QX7 `-auxmod` file. Built on the EdgeTX main line; adds the
-  radio's protection of a live model, start-up checks on the phone and Baylink pairing on the radio.
+- **v1.3.1** (Latest), for app 1.8.2: files for every radio in
+  [`SUPPORTED-RADIOS.md`](SUPPORTED-RADIOS.md), plus the QX7 `-auxmod` file. Adds radio settings in the app, the AUX
+  link on every radio with an AUX port, and a steadier start-up and shutdown.
+- **v1.3.0**, for app 1.8.1: built on the EdgeTX main line; adds the radio's protection of a live model, start-up
+  checks on the phone and Baylink pairing on the radio.
 - **v1.2.2**, for app 1.7.1 and later: files for 56 EdgeTX radios (companion build on
   black-and-white radios, full build on colour radios). Wireless in the module bay (nano bay on the Pocket and Zorro, JR
   bay on the TX16S; on the QX7 with the model's Internal RF Off) and on AUX1 where the radio has it; a modified QX7 has
   its own `-auxmod` file ([manual](https://github.com/50UR4V/UltraEdge-app/blob/main/UserManual/16-wireless.md)).
 - **v1.1.2.4**: full builds for Pocket, Zorro and QX7, if you want to keep the radio's own menus.
 
-Tested in flight on RadioMaster Pocket, Zorro, TX16S and FrSky QX7 / QX7S (**not** the QX7 ACCESS).
+Tested in flight on RadioMaster Pocket, Zorro, TX16S and FrSky QX7 / QX7S (**not** the QX7 ACCESS). A community pilot
+tested the FrSky X9D Plus and reported back.
 Which to pick: [User Manual › Which version?](https://github.com/50UR4V/UltraEdge-app/blob/main/UserManual/README.md#which-version).
 
 
