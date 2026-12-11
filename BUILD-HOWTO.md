@@ -146,8 +146,8 @@ for a full build that keeps every EdgeTX menu (it may not fit in 512 KB of flash
 | FlySky PA01 | `-DPCB=PA01` |  |
 | iFlight Commando 14 | `-DPCB=C14` |  |
 
-Without **`-DUSB_COMPANION=ON`** you get stock EdgeTX, byte-for-byte identical to upstream, which is a good way to
-check your toolchain first.
+Without **`-DUSB_COMPANION=ON`** the UltraEdge companion is left out of the build, which is a good way to check your
+toolchain first.
 
 Full EdgeTX board/flag reference: <https://github.com/EdgeTX/edgetx/blob/main/docs/building/compilation-options.md>.
 
