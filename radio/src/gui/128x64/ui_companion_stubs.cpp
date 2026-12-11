@@ -143,8 +143,8 @@ void menuCompanionOnly(event_t event)
   //   [ENTER long]  make the current mode the saved default.
   // "Ask" as the saved default means UltraEdge in companion builds (main.cpp, s43), so a fresh radio just works.
   static const char* const usbName[] = { "UltraEdge", "Simulator", "SD card", "UltraEdge" };   // by usbMode
-  int now = getSelectedUsbMode();
-  if (now == USB_UNSELECTED_MODE) now = (g_eeGeneral.USBMode == USB_UNSELECTED_MODE) ? USB_SERIAL_MODE : g_eeGeneral.USBMode;
+  // this session's mode, else what the next plug-in starts, the active model's USB mode included (ue_usb_mode.h)
+  int now = ueusb::now(getSelectedUsbMode(), g_model.usbMode, g_eeGeneral.USBMode, USB_MAX_MODE);
   if (event == EVT_KEY_BREAK(KEY_ENTER)) {
     killEvents(event);
     int next = (now == USB_SERIAL_MODE) ? USB_JOYSTICK_MODE : (now == USB_JOYSTICK_MODE) ? USB_MASS_STORAGE_MODE : USB_SERIAL_MODE;

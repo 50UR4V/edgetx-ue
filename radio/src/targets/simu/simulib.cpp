@@ -153,6 +153,10 @@ void simuCreateDefaults()
   simuCreateDefaultSettings = true;
 }
 
+// Tests: change the default radio settings before the radio uses them (storageReadAll, simulator first run). A test
+// program defines its own; the simulator has none to apply.
+__attribute__((weak)) void simuAfterDefaultSettings() {}
+
 #if defined(__wasm__)
 static int32_t simuUtcOffset = 0;
 #endif

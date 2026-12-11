@@ -230,6 +230,8 @@ void WASM_EXPORT(simuCreateDefaults)();
 
 // Flag checked by storageReadAll() to silently create defaults.
 extern bool simuCreateDefaultSettings;
+// Tests: called right after the default radio settings are created (simuCreateDefaults); weak no-op by default
+void simuAfterDefaultSettings();
 
 // Aux serial bridge (firmware -> host).  port_nr is 0 for AUX1, 1 for AUX2.
 // encoding values match SimulatorSerialEncoding (0=8N1, 1=8E2, 2=PXX1_PWM)

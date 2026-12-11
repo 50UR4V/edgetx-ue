@@ -175,6 +175,13 @@ static void gyroInit()
 
 void boardInit()
 {
+#if defined(UE_AUXMOD) && defined(BT_EN_GPIO)
+  // UltraEdge R-AUXMOD-ALL: hold the factory Bluetooth module off (EN high = off, as bluetoothDisable) before anything
+  // opens AUX1, so it doesn't drive the USART3 RX the ESP32-C3 now uses.
+  gpio_init(BT_EN_GPIO, GPIO_OUT, GPIO_PIN_SPEED_LOW);
+  gpio_set(BT_EN_GPIO);
+#endif
+
   delaysInit();
   timersInit();
   __enable_irq();

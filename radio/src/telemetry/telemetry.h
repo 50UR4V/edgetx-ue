@@ -67,6 +67,7 @@ uint8_t& getTelemetryRxBufferCount(uint8_t moduleIdx);
 void telemetrySetGetByte(void* ctx, int (*fct)(void*, uint8_t*));
 
 // Set telemetry mirror callback
+bool telemetryMirrorAttached();  // a serial port in telemetry-mirror mode is attached
 void telemetrySetMirrorCb(void* ctx, void (*fct)(void*, uint8_t));
 
 // Mirror telemetry byte

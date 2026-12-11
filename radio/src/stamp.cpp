@@ -74,6 +74,8 @@
   #else
     #define UE_VARIANT " companion"
   #endif
+  #elif defined(UE_AUXMOD)
+    #define UE_VARIANT " auxmod"   // R-AUXMOD-ALL: a colour radio's AUXMOD image (X10 Express, self-build)
   #else
     #define UE_VARIANT ""
   #endif

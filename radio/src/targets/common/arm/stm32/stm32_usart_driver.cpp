@@ -310,8 +310,13 @@ void stm32_usart_init_rx_dma(const stm32_usart_t* usart, const void* buffer, uin
 {
   if (!usart->rxDMA) return;
 
-  // Disable IRQ based RX
+  // Disable IRQ based RX (stm32_usart_init() no longer enables it when RX DMA is
+  // configured; kept for callers that re-arm DMA on a running port)
   LL_USART_DisableIT_RXNE(usart->USARTx);
+
+  // Drop whatever arrived since the USART was enabled and clear stale error
+  // flags (status read, then data read): the stream starts on a clean line.
+  stm32_usart_clear_rx_errors(usart);
 
   // In case TX DMA is used, IDLE IRQ is not, and not half-duplex,
   // disable the ISR completely
@@ -498,9 +503,16 @@ bool stm32_usart_init(const stm32_usart_t* usart, const etx_serial_init* params)
     }
   }
 
+  // IRQ-capable RX: the USART interrupt line is wired for this port
+  const bool rx_irq = (params->direction & ETX_Dir_RX) && (int32_t)(usart->IRQn) >= 0;
+
   if (params->direction & ETX_Dir_RX) {
-    // IRQ based RX
-    if ((int32_t)(usart->IRQn) >= 0) {
+    // IRQ based RX only when no RX DMA takes the data: with RX DMA, RXNE must
+    // never be enabled, not even briefly. Bytes arriving before the DMA stream
+    // is armed would be read and dropped by the ISR, and a peer that streams
+    // from power-up would keep the ISR busy until stm32_usart_init_rx_dma().
+    // The DMA request picks up a pending RXNE as soon as the stream is enabled.
+    if (rx_irq && !usart->rxDMA) {
       LL_USART_EnableIT_RXNE(usart->USARTx);
     }
 
@@ -510,8 +522,10 @@ bool stm32_usart_init(const stm32_usart_t* usart, const etx_serial_init* params)
     }
   }
 
-  if (((params->direction & ETX_Dir_TX) && !usart->txDMA) ||
-      LL_USART_IsEnabledIT_RXNE(usart->USARTx)) {
+  // The interrupt line serves IRQ based TX (TXE), IRQ based RX, half-duplex TC
+  // and IDLE. stm32_usart_init_rx_dma() turns it off again when nothing on it
+  // is used (RX DMA + TX DMA, full duplex, no IDLE).
+  if (((params->direction & ETX_Dir_TX) && !usart->txDMA) || rx_irq) {
     _enable_usart_irq(usart);
   }
 
@@ -741,6 +755,25 @@ void stm32_usart_set_hw_option(const stm32_usart_t* usart, uint32_t option)
 # define USART_FLAG_ERRORS \
   (USART_SR_ORE | USART_SR_NE | USART_SR_FE | USART_SR_PE)
 #endif
+
+bool stm32_usart_rx_errors_pending(const stm32_usart_t* usart)
+{
+  // Status read only: harmless while RX DMA owns the data register. In DMA
+  // mode the DMA's own data read completes the flag-clear sequence.
+  return (LL_USART_ReadReg(usart->USARTx, USART_STATUS_REG) & USART_FLAG_ERRORS) != 0;
+}
+
+void stm32_usart_clear_rx_errors(const stm32_usart_t* usart)
+{
+  // Only while no RX DMA stream runs on this USART: the data read would steal a byte.
+  uint32_t status = LL_USART_ReadReg(usart->USARTx, USART_STATUS_REG);
+  (void)LL_USART_ReceiveData8(usart->USARTx);
+#if defined(STM32H7) || defined(STM32H7RS)
+  WRITE_REG(usart->USARTx->ICR, status & USART_FLAG_ERRORS);
+#else
+  (void)status;
+#endif
+}
 
 void stm32_usart_isr(const stm32_usart_t* usart, etx_serial_callbacks_t* cb)
 {

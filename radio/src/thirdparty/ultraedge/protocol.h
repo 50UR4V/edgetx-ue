@@ -185,6 +185,8 @@ enum MsgType : uint8_t {
   MSG_MODEL_PUSH_DATA  = 0x67, // phone->radio: {u16 xfer_id, u32 offset, u16 len, bytes[len]}  (sequential)
   MSG_MODEL_PUSH_END   = 0x68, // phone->radio: {u16 xfer_id}  -> radio verifies + commits (or aborts)
   MSG_MODEL_PUSH_ACK   = 0x69, // radio->phone: {u16 xfer_id, u8 status}  status 0=committed, else NackReason
+                               //   R-COMPANION-GAPS (F): a committed save of the active model may end {.., u8 0, u8 flags}
+                               //   (byte 3 = 0: no filename; byte 4 = PUSH_ACK_* bits). An older app reads it as plain success.
 
   // Set 6 — model radio-ops (ADR-0025). ATTACHED-gated; ACK {ref_seq} / NACK {ref_seq, reason}. No PROTO bump.
   MSG_MODEL_SELECT = 0x6A, // phone->radio: {u8 nameLen, filename}  switch active model (native safety-gate)
@@ -369,6 +371,24 @@ enum ConfigField : uint16_t {
   CFG_USE_GF         =70,  // T_BOOL  this model uses the global functions (!noGlobalFunctions)
   CFG_GEN_AUX1_MODE  =71,  // s59 (ADR-0062): T_ENUM AUX1 port 0 Off / 1 UltraEdge (wireless) / 2 another mode (read-only); radio saves it
   // 72: RETIRED, never reuse (s69 draft CFG_GEN_AUX_ARM_SW, 2026-11-14, never shipped; the arm switch is in /UE/WIRELESS.TXT)
+  CFG_GEN_RTC_NOW    =73,  // R-RADIO-CLOCK: T_STR "YYYY-MM-DD HH:MM:SS" the radio clock (local time); a write sets it (ue_clock.h)
+  // ---- R-COMPANION-GAPS id registry (foundation F, 2026-12-08; docs/analysis/COMPANION-GAPS-PLAN.md §2) ----------------
+  // Reserved once here; each batch (a)-(f) fills in its behaviour in its own ue_cfg_<area>.cpp. Until it does, the radio
+  // describes none of them and answers NACK_UNKNOWN_FIELD. "refused" = ue3xsec::cfgRefusedWhileLive while the model may be live.
+  CFG_CHECKLIST_SHOW        =74,  // (a) T_BOOL  displayChecklist
+  CFG_CHECKLIST_INTERACTIVE =75,  // (a) T_BOOL  checklist must be ticked through
+  CFG_CHECKLIST_FILE        =76,  // (a) T_STR   read-only: the checklist file the radio would open (modelHasNotes() rule)
+  CFG_FS_SET_ALL            =77,  // (a) write-trigger T_U8 module: "Channels => failsafe" for that module (setCustomFailsafe); refused while live
+  CFG_GEN_BATT_CAL          =78,  // (d) T_I16   txVoltageCalibration
+  CFG_GEN_BATT_NOW          =79,  // (d) T_U16   battery voltage now, 0.01 V; a write = the voltmeter reading, calibrates (no row)
+  CFG_GEN_TTS_LANG          =80,  // (d) T_STR 2 ttsLanguage
+  CFG_GEN_TEMPLATE          =81,  // (d) T_ENUM  templateSetup (default channel order)
+  CFG_GEN_LIGHT_OFF         =82,  // (d) T_U16   lightAutoOff, s
+  CFG_GEN_INT_MODULE        =83,  // (f) T_ENUM  internal module type; refused while live
+  CFG_GEN_INT_BAUD          =84,  // (f) T_ENUM  internal module baud rate; refused while live
+  CFG_GEN_BT_NAME           =85,  // (f) T_STR 10 Bluetooth name
+  CFG_GEN_ANTENNA           =86,  // (f) T_ENUM  external antenna (X-Lite builds only); refused while live
+  // 87-95: spare for these batches (UE_CFG_GAPS_SPARE_FIRST..LAST)
 
   // ---- Outputs (docs/10) --------------------------------------------------
   // Per-channel detail field id = CFG_OUT_BASE | (channel<<4) | OutSub.
@@ -398,6 +418,14 @@ enum ConfigField : uint16_t {
   CFG_TELEM_BASE    = 0x8000,   // Telemetry sensors (MAX_TELEMETRY_SENSORS; wider span)
   CFG_SWNAME_BASE   = 0xA000,   // Set 3b: per-physical-switch custom name; id = base + switchIndex
   CFG_MOD_BASE      = 0xB000,   // Set 3c: per-module RF config; id = base | (module<<4) | ModSub
+  // R-COMPANION-GAPS families (F). All inside 0xB100-0xB9FF: above the module span, below CFG_TRN_BASE, so the explicit
+  // range checks in cfgGet/cfgSet (ue_cfg_route.h) catch them before the trainer (>= 0xC000) and telemetry fallthroughs.
+  CFG_FS_BASE       = 0xB100,   // (a) + channel (0..31): T_I16 failsafe value (failsafeChannels[], per model); refused while live
+  CFG_FS_LINK_BASE  = 0xB1F0,   // (a) + module: the RF page's LINK row to PAGE_FAILSAFE (no value; inside the FS span)
+  CFG_SER_BASE      = 0xB300,   // (f) + port<<4 | SerSub: serial port mode / power; refused while live
+  CFG_FLEX_BASE     = 0xB400,   // (e) + flex<<4 | FlexSub (to 0xB7FF): flex input type / invert (refused while live) / name
+  CFG_STICKNAME_BASE= 0xB800,   // (e) + stick: T_STR stick name (analogSetCustomLabel)
+  CFG_SWTYPE_BASE   = 0xB900,   // (e) + switch: T_ENUM switch type (switchConfig[].type); refused while live
   CFG_TRN_BASE      = 0xC000,   // Set 5: per-channel trainer mix; id = base | (channel<<4) | TrnSub
   CFG_PRE_SW_BASE   = 0xD000,   // s32: per-switch pre-flight position; id = base + switch index (T_ENUM, see OPTS_SWW*)
   CFG_PRE_POT_BASE  = 0xD040,   // s33: per-pot/slider pre-flight check on/off; id = base + flex-input index (T_BOOL)
@@ -405,7 +433,13 @@ enum ConfigField : uint16_t {
 // Model Setup section rows (each opens a sub-page of existing model fields).
 enum SecRow : uint8_t { SEC_TRIMS = 0, SEC_THROTTLE = 1, SEC_OTHER = 2, SEC_RF_INT = 3, SEC_RF_EXT = 4, SEC_TRAINER = 5, SEC_PREFLIGHT = 6 };
 // Set 3c — per-module RF config: detail field id = CFG_MOD_BASE | (module<<4) | ModSub.
-enum ModSub : uint8_t { MOD_TYPE = 0, MOD_CHANNELS = 1, MOD_CHSTART = 2, MOD_FAILSAFE = 3 };
+enum ModSub : uint8_t { MOD_TYPE = 0, MOD_CHANNELS = 1, MOD_CHSTART = 2, MOD_FAILSAFE = 3,
+  // R-COMPANION-GAPS (b), reserved by F; 14-15 spare (e.g. MULTI no-telemetry / no-mapping). Refused while live like 0-3.
+  MOD_PROTO = 4, MOD_SUBTYPE = 5, MOD_RXNUM = 6, MOD_POWER = 7, MOD_OPTION = 8, MOD_AUTOBIND = 9, MOD_LOWPOWER = 10,
+  MOD_PPM_FRAME = 11, MOD_PPM_DELAY = 12, MOD_PPM_POL = 13 };
+// R-COMPANION-GAPS (f) / (e) sub-fields of the new families (F).
+enum SerSub  : uint8_t { SER_MODE = 0, SER_POWER = 1 };
+enum FlexSub : uint8_t { FX_TYPE = 0, FX_INVERT = 1, FX_NAME = 2 };
 
 // Set 5 — per-channel trainer mix: detail field id = CFG_TRN_BASE | (channel<<4) | TrnSub.
 enum TrnSub : uint8_t { TRN_SRC = 0, TRN_MUX = 1, TRN_WEIGHT = 2 };
@@ -425,7 +459,17 @@ enum SfSub    : uint8_t { SF_SWITCH=0, SF_FUNC=1, SF_PARAM=2, SF_REPEAT=3, SF_EN
 enum GvSub    : uint8_t { GV_NAME=0, GV_MIN=1, GV_MAX=2, GV_POPUP=3, GV_PREC=4, GV_UNIT=5 };
 enum FmSub    : uint8_t { FM_NAME=0, FM_SWITCH=1, FM_FADEIN=2, FM_FADEOUT=3,
                           FM_GV0=0x10 };   // s34 (ADR-0036): FM_GV0+gv = GVar gv's value in this mode (T_I16, EdgeTX gvar_t)
-enum TeSub    : uint8_t { TE_LABEL=0, TE_UNIT=1, TE_PREC=2 };
+enum TeSub    : uint8_t { TE_LABEL=0, TE_UNIT=1, TE_PREC=2,
+  // R-COMPANION-GAPS (c): the rest of EdgeTX's sensor editor (gui/128x64/model_telemetry_sensor.cpp SensorFields), in its
+  // order. The PARAM rows are shaped by the sensor's type, formula and unit as the menu shapes them (ue_sensors.h):
+  // custom = Ratio (0.1) or Blades (rpm) / Offset (in the sensor's precision) or Multiplier (rpm); calculated = Source 1-4
+  // (T_I16, EdgeTX's int8 encoding: 0 none, +-sensor+1, +-(MAX_TELEMETRY_SENSORS+1+gvar)), or Cells / GPS / Current sensor
+  // and Cell index / Alt sensor for the Cell, Distance and Consumption formulas. Allowed while live (as EdgeTX).
+  TE_TYPE=3, TE_ID=4, TE_INSTANCE=5, TE_FORMULA=6, TE_PARAM1=7, TE_PARAM2=8, TE_PARAM3=9, TE_PARAM4=10,
+  TE_AUTOOFFSET=11, TE_ONLYPOS=12, TE_FILTER=13, TE_PERSISTENT=14, TE_LOGS=15 };
+// TeSub 16..20: spare (R-COMPANION-GAPS). The subs stay inside the per-sensor stride (ITEM_STRIDE 0x20, SUB_SUMMARY 0x1F):
+// CFG_TELEM_BASE + MAX_TELEMETRY_SENSORS * 0x20 is 0x8500 (40 sensors), 0x8780 (60) or 0x8C60 (99, the largest build), all
+// below CFG_SWNAME_BASE (0xA000).
 // Output detail subfields (mirror EdgeTX output_edit.cpp).
 enum OutSub : uint8_t {
   OUT_REVERSE = 0, OUT_SUBTRIM = 1, OUT_MIN = 2, OUT_MAX = 3,
@@ -460,6 +504,10 @@ enum ListOp : uint8_t {
   LIST_APPEND = 1,        // mixes/inputs: arg 0 = on the channel after the last line's; arg n (s57, CAP_LIST_ON_CH) = on channel n-1
   LIST_DELETE = 2,
   LIST_INSERT_AFTER = 3,
+  LIST_COPY = 4,          // R-COMPANION-GAPS (c): sensors, copy slot `index` to the first free slot (CAP_SENSOR_OPS)
+  LIST_DELETE_ALL = 5,    // R-COMPANION-GAPS (c): sensors, delete every sensor (CAP_SENSOR_OPS)
+  // Sensors (CFG_TELEM_BASE, CAP_SENSOR_OPS): `index` is the sensor slot. Slots never move: APPEND (arg 0 custom, 1
+  // calculated) and COPY fill the first free slot, DELETE clears one. A full list = NACK_OUT_OF_RANGE (EdgeTX: telemetry full).
 };
 // NOTE (docs/13): LS/SF *function* pickers are deferred to a function-catalog
 // mechanism (a CAPS-like one-shot list the firmware sends for its OWN compiled
@@ -520,9 +568,12 @@ enum ConfigPage : uint16_t {
   PAGE_RADIO_HW    = 0x0011,  // form: hardware / connectivity / warnings (Set 3)
   PAGE_RADIO_SWITCHES = 0x0012, // form: name each physical switch (Set 3b)
   PAGE_RADIO_TRAINER  = 0x0013, // form: trainer mode + per-channel mix (Set 5)
+  PAGE_RADIO_PORTS    = 0x0014, // R-COMPANION-GAPS (f), reserved by F: serial ports, internal module, Bluetooth name
+  PAGE_RADIO_ANALOGS  = 0x0015, // R-COMPANION-GAPS (e), reserved by F: flex inputs (type, invert, name), stick names
   PAGE_MTRAINER    = 0x0F00,  // form: model trainer mode (+ slave PPM params) — ADR-0034 (s31)
   PAGE_TELEM_ALARMS= 0x0F02,  // form: RSSI/RQly low + critical alarms, disable telemetry alarms (ADR-0037, s35)
   PAGE_PREFLIGHT   = 0x0F01,  // form: pre-flight checks — throttle warning + per-switch positions (ADR-0035, s32)
+  PAGE_FAILSAFE    = 0x0F03,  // R-COMPANION-GAPS (a), reserved by F: custom failsafe value per channel (CFG_FS_BASE)
   PAGE_MOD_BASE    = 0x0E00,  // + module(0/1): RF detail form — type/channels/failsafe + bind (Set 3c)
 
   PAGE_TIMER_BASE  = 0x0100,  // + timer(0..2): timer detail form
@@ -554,6 +605,10 @@ enum ConfigPage : uint16_t {
 // visible (EdgeTX isVisible() semantics). After a write that changes structure
 // the ACK sets ACK_RESTRUCTURE and the app re-describes the current page.
 static const uint8_t ACK_RESTRUCTURE = 0x01;  // ACK payload byte 2, bit0
+// MSG_MODEL_PUSH_ACK flags (payload byte 4, after a 0 name length): R-COMPANION-GAPS Q1 (owner 2026-12-08).
+// The save was applied, but the model may be live, so the radio kept its own RF module settings and failsafe
+// (moduleData[], failsafeChannels[]) instead of the file's. Sent only when the file's values differed.
+static const uint8_t PUSH_ACK_KEPT_RF = 0x01;
 
 // NACK reason codes (payload byte 2 of MSG_NACK).
 enum NackReason : uint8_t {
@@ -621,6 +676,9 @@ enum Caps : uint32_t {
                                //   active model keeps the radio's live trim and GVar values, MSG_TRIM_OP is answered
   // bit 22: RETIRED, never reuse (s69 draft CAP_ARM_SWITCH, 2026-11-14, never shipped)
   CAP_ALERTS       = 1u << 23, // ue3x-alerts: MSG_ALERTS (the radio's alert table) and MSG_ALERT_ACK
+  CAP_SENSOR_OPS   = 1u << 24, // R-COMPANION-GAPS (c): MSG_LIST_OP on CFG_TELEM_BASE takes APPEND/DELETE/COPY/DELETE_ALL. An app that
+                               // advertises it in HELLO gets only the used sensor slots on PAGE_TELEM (EdgeTX's list)
+  CAP_RADIO_PAGES  = 1u << 25, // R-COMPANION-GAPS (e, f), reserved: this radio describes PAGE_RADIO_ANALOGS and PAGE_RADIO_PORTS (plan §8)
   CAP_SD_FILES     = 1u << 14, // s54 (ADR-0059): MSG_SD_DIR / SD_DELETE / SD_MKDIR + MODEL_PUSH kind BULK_SD_FILE
 };
 

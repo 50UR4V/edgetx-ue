@@ -8,6 +8,10 @@
 #include "storage/yaml/yaml_tree_walker.h"
 #include "storage/yaml/yaml_parser.h"
 #include "storage/yaml/yaml_datastructs.h"
+#include "storage/sdcard_yaml.h"
+#include "simulib.h"
+#include "location.h"
+#include <sys/stat.h>
 
 // An empty model. MODEL_RESET() empties the arena but not the cached mix / input line counts.
 static void ue3xTestModelReset()
@@ -492,8 +496,8 @@ TEST(Ue3xSec, liveModelAndTheDangerousFew)
     for (uint8_t sub : {OUT_SUBTRIM, OUT_MIN, OUT_MAX})
       EXPECT_FALSE(ue3xsec::cfgRefusedWhileLive((uint16_t)(CFG_OUT_BASE | (ch << 4) | sub), mods)) << (int)ch;
   }
-  // in-flight tuning stays: mixes, inputs, logical switches, special functions, curves, GVars, names, sound, backlight
-  for (uint16_t id : {(uint16_t)CFG_MODEL_NAME, (uint16_t)CFG_THR_WARNING, (uint16_t)CFG_GEN_VOLUME, (uint16_t)CFG_GEN_BL_MODE,
+  // in-flight tuning stays: mixes, inputs, logical switches, special functions, curves, GVars, names, sound, backlight, clock
+  for (uint16_t id : {(uint16_t)CFG_MODEL_NAME, (uint16_t)CFG_GEN_RTC_NOW, (uint16_t)CFG_THR_WARNING, (uint16_t)CFG_GEN_VOLUME, (uint16_t)CFG_GEN_BL_MODE,
                       (uint16_t)CFG_MIX_BASE, (uint16_t)CFG_INPUT_BASE, (uint16_t)CFG_LS_BASE, (uint16_t)CFG_SF_BASE,
                       (uint16_t)CFG_CURVE_BASE, (uint16_t)CFG_GVAR_BASE, (uint16_t)(CFG_MIX_BASE + 0x25),
                       (uint16_t)(CFG_SF_BASE + 0x43)})
@@ -507,6 +511,136 @@ TEST(Ue3xSec, liveModelAndTheDangerousFew)
   EXPECT_FALSE(ue3xsec::channelRangeOk(17, 16, 32));
   EXPECT_FALSE(ue3xsec::channelRangeOk(32, 1, 32));
   EXPECT_FALSE(ue3xsec::channelRangeOk(0, 0, 32));
+}
+
+// R-COMPANION-GAPS (F): the reserved ids and families refused while live, over their whole span; the rest allowed
+TEST(Ue3xSec, companionGapsRefusedWhileLive)
+{
+  using namespace ultraedge;
+  const uint8_t mods = NUM_MODULES;
+  for (uint16_t id : {(uint16_t)CFG_FS_SET_ALL, (uint16_t)CFG_GEN_INT_MODULE, (uint16_t)CFG_GEN_INT_BAUD, (uint16_t)CFG_GEN_ANTENNA})
+    EXPECT_TRUE(ue3xsec::cfgRefusedWhileLive(id, mods)) << id;
+  for (uint32_t id = CFG_FS_BASE; id < CFG_FS_BASE + 0x100u; id++) EXPECT_TRUE(ue3xsec::cfgRefusedWhileLive((uint16_t)id, mods)) << id;
+  for (uint32_t id = CFG_SER_BASE; id < CFG_SER_BASE + 0x100u; id++) EXPECT_TRUE(ue3xsec::cfgRefusedWhileLive((uint16_t)id, mods)) << id;
+  for (uint32_t id = CFG_SWTYPE_BASE; id < CFG_SWTYPE_BASE + 0x100u; id++) EXPECT_TRUE(ue3xsec::cfgRefusedWhileLive((uint16_t)id, mods)) << id;
+  for (uint32_t id = CFG_FLEX_BASE; id < CFG_FLEX_BASE + 0x400u; id++)   // type, invert and any later sub: refused; the name: allowed
+    EXPECT_EQ(ue3xsec::cfgRefusedWhileLive((uint16_t)id, mods), (id & 0x0F) != FX_NAME) << id;
+  for (uint8_t m = 0; m < mods; m++)   // the module detail of batch (b): refused like the module fields before it
+    for (uint8_t sub = MOD_PROTO; sub <= MOD_PPM_POL; sub++)
+      EXPECT_TRUE(ue3xsec::cfgRefusedWhileLive((uint16_t)(CFG_MOD_BASE | (m << 4) | sub), mods)) << (int)m << "/" << (int)sub;
+  // allowed in flight: checklist, radio scalars, Bluetooth name, stick names, sensor details
+  for (uint16_t id : {(uint16_t)CFG_CHECKLIST_SHOW, (uint16_t)CFG_CHECKLIST_INTERACTIVE, (uint16_t)CFG_CHECKLIST_FILE,
+                      (uint16_t)CFG_GEN_BATT_CAL, (uint16_t)CFG_GEN_BATT_NOW, (uint16_t)CFG_GEN_TTS_LANG, (uint16_t)CFG_GEN_TEMPLATE,
+                      (uint16_t)CFG_GEN_LIGHT_OFF, (uint16_t)CFG_GEN_BT_NAME, (uint16_t)CFG_STICKNAME_BASE, (uint16_t)(CFG_STICKNAME_BASE + 3),
+                      (uint16_t)(CFG_TELEM_BASE + 3), (uint16_t)(CFG_TELEM_BASE + 2 * ITEM_STRIDE + 20)})
+    EXPECT_FALSE(ue3xsec::cfgRefusedWhileLive(id, mods)) << id;
+}
+
+// R-COMPANION-GAPS (F): every reserved family reaches its own area on this build; nothing aliases trainer mix 0 or teGet
+TEST(Ue3xRoute, familiesReachTheirAreaAndNothingAliases)
+{
+  using namespace ultraedge;
+  auto area = [](uint32_t id) { return uecfg::areaOf((uint16_t)id, NUM_MODULES, MAX_TELEMETRY_SENSORS); };
+  EXPECT_EQ(area(CFG_CHECKLIST_SHOW), uecfg::AREA_CHECKLIST);
+  EXPECT_EQ(area(CFG_FS_SET_ALL), uecfg::AREA_FAILSAFE);
+  EXPECT_EQ(area(CFG_GEN_LIGHT_OFF), uecfg::AREA_RADIO);
+  EXPECT_EQ(area(CFG_GEN_BT_NAME), uecfg::AREA_PORTS);
+  EXPECT_EQ(area(CFG_FS_BASE + 31), uecfg::AREA_FAILSAFE);
+  EXPECT_EQ(area(CFG_SER_BASE | (2 << 4) | SER_POWER), uecfg::AREA_PORTS);
+  EXPECT_EQ(area(CFG_FLEX_BASE | (5 << 4) | FX_NAME), uecfg::AREA_HW);
+  EXPECT_EQ(area(CFG_STICKNAME_BASE + 3), uecfg::AREA_HW);
+  EXPECT_EQ(area(CFG_SWTYPE_BASE + 7), uecfg::AREA_HW);
+  EXPECT_EQ(area(CFG_MOD_BASE | (uint32_t)((NUM_MODULES - 1) << 4) | MOD_PPM_POL), uecfg::AREA_MODULE);
+  EXPECT_EQ(area(CFG_MOD_BASE | MOD_FAILSAFE), uecfg::AREA_CORE);
+  EXPECT_EQ(area(CFG_TELEM_BASE + (MAX_TELEMETRY_SENSORS - 1) * ITEM_STRIDE + 20), uecfg::AREA_SENSORS);
+  EXPECT_EQ(area(CFG_TELEM_BASE + TE_PREC), uecfg::AREA_CORE);
+  EXPECT_EQ(area(CFG_TELEM_BASE + SUB_SUMMARY), uecfg::AREA_CORE);
+  // the block 0xB000-0xBFFF never reaches the trainer; the ids after the last sensor never reach teGet
+  for (uint32_t id = CFG_MOD_BASE + ((uint32_t)NUM_MODULES << 4); id < CFG_TRN_BASE; id++)
+    EXPECT_NE(area(id), uecfg::AREA_CORE) << id;
+  for (uint32_t id = CFG_TELEM_BASE + (uint32_t)MAX_TELEMETRY_SENSORS * ITEM_STRIDE; id < CFG_SWNAME_BASE; id++)
+    EXPECT_EQ(area(id), uecfg::AREA_RESERVED) << id;
+  EXPECT_EQ(area(CFG_TRN_BASE), uecfg::AREA_CORE);
+  EXPECT_LE((uint32_t)CFG_TELEM_BASE + (uint32_t)MAX_TELEMETRY_SENSORS * ITEM_STRIDE, (uint32_t)CFG_SWNAME_BASE);
+}
+
+// R-COMPANION-GAPS Q1 (owner 2026-12-08): a save of the active model while live keeps the radio's RF and failsafe
+TEST(Ue3xSec, livePushKeepsRadioRfAndFailsafe)
+{
+  ue3xTestModelReset();
+  g_model.moduleData[0].type = MODULE_TYPE_XJT_PXX1; g_model.moduleData[0].channelsCount = 0;
+  g_model.moduleData[0].failsafeMode = FAILSAFE_CUSTOM;
+  g_model.failsafeChannels[2] = -500;
+  const ModelData radio = g_model;
+  static ue3xsec::LiveRfKeep<ModelData> keep;
+
+  // live: the pushed file changes the module type, its failsafe mode and a failsafe value -> the radio's come back
+  keep.take(g_model, true);
+  g_model.moduleData[0].type = MODULE_TYPE_NONE; g_model.moduleData[0].failsafeMode = FAILSAFE_HOLD;
+  g_model.failsafeChannels[2] = 300;
+  g_model.limitData[0].revert = 1;   // the rest of the file is applied
+  EXPECT_TRUE(keep.putBack(g_model));
+  EXPECT_EQ(0, memcmp(g_model.moduleData, radio.moduleData, sizeof(radio.moduleData)));
+  EXPECT_EQ(g_model.failsafeChannels[2], -500);
+  EXPECT_EQ(g_model.limitData[0].revert, 1);
+  EXPECT_FALSE(keep.putBack(g_model));   // once only
+
+  // live, the file has the same RF values: nothing to report
+  keep.take(g_model, true);
+  EXPECT_FALSE(keep.putBack(g_model));
+
+  // not live: the file's values stand
+  keep.take(g_model, false);
+  g_model.moduleData[0].type = MODULE_TYPE_NONE; g_model.failsafeChannels[2] = 300;
+  EXPECT_FALSE(keep.putBack(g_model));
+  EXPECT_EQ(g_model.moduleData[0].type, MODULE_TYPE_NONE);
+  EXPECT_EQ(g_model.failsafeChannels[2], 300);
+
+  // a refused push (the old model came back): disarmed, nothing put back
+  keep.take(g_model, true); keep.disarm();
+  g_model.failsafeChannels[2] = 7;
+  EXPECT_FALSE(keep.putBack(g_model));
+  EXPECT_EQ(g_model.failsafeChannels[2], 7);
+
+  // R-COMPANION-GAPS (b): the receiver number (header.modelId, not in moduleData) is kept the same way
+  g_model.header.modelId[0] = 3;
+  keep.take(g_model, true);
+  g_model.header.modelId[0] = 9;
+  EXPECT_TRUE(keep.putBack(g_model));
+  EXPECT_EQ(g_model.header.modelId[0], 3);
+  keep.take(g_model, false);
+  g_model.header.modelId[0] = 9;
+  EXPECT_FALSE(keep.putBack(g_model));
+  EXPECT_EQ(g_model.header.modelId[0], 9);
+  ue3xTestModelReset();
+}
+
+// Q1 false positive: the owner's reference models (testdata/reference-sd overlay, copied to tests/ue3x_models) read twice,
+// and once through the radio's own writer, must compare equal: the "radio kept its own" note shows only on a real change.
+TEST(Ue3xSec, livePushKeepIsQuietForTheSameModel)
+{
+  static ue3xsec::LiveRfKeep<ModelData> keep;
+  char tmpDir[] = "/tmp/ue3x_rfkeep_XXXXXX";
+  ASSERT_NE(mkdtemp(tmpDir), nullptr);
+  char modelsDir[300]; snprintf(modelsDir, sizeof(modelsDir), "%s/MODELS", tmpDir); mkdir(modelsDir, 0755);
+  for (const char* name : {"model01.yml", "model02.yml", "model05.yml"}) {
+    simuFatfsSetPaths(TESTS_PATH "/ue3x_models", nullptr);
+    modelArenaInit();
+    ASSERT_EQ(readModelYaml(name, (uint8_t*)&g_model, sizeof(g_model)), nullptr) << name;
+    keep.take(g_model, true);
+    modelArenaInit();
+    ASSERT_EQ(readModelYaml(name, (uint8_t*)&g_model, sizeof(g_model)), nullptr) << name;
+    EXPECT_FALSE(keep.putBack(g_model)) << name << ": the same file read again";
+    // the radio writes it, the push brings that text back
+    keep.take(g_model, true);
+    simuFatfsSetPaths(tmpDir, nullptr);
+    ASSERT_EQ(writeModelYaml(name), nullptr) << name;
+    modelArenaInit();
+    ASSERT_EQ(readModelYaml(name, (uint8_t*)&g_model, sizeof(g_model)), nullptr) << name;
+    EXPECT_FALSE(keep.putBack(g_model)) << name << ": written by the radio and read back";
+  }
+  simuFatfsSetPaths(TESTS_PATH, nullptr);
+  ue3xTestModelReset();
 }
 
 static bool ue3xShape(const char* text, uint8_t idx) { return ue3xsec::fnYamlShapeOk(text, strlen(text), idx); }

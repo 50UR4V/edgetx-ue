@@ -49,6 +49,15 @@ bool abnormalRebootTakeChecksHold()
   return held;
 }
 
+// The lifecycle record: survives a simulated restart like the RTC register
+static uint32_t _stage_record = 0;
+
+uint32_t abnormalRebootReadStage() { return _stage_record; }
+void abnormalRebootWriteStage(uint32_t record) { _stage_record = record; }
+
+void simuSetLifecycleRecord(uint32_t record) { _stage_record = record; }
+uint32_t simuLifecycleRecord() { return _stage_record; }
+
 bool simuChecksHoldRecorded()
 {
   return _checks_hold;

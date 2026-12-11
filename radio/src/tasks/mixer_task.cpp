@@ -19,6 +19,7 @@
  * GNU General Public License for more details.
  */
 
+#include "lifecycle.h"
 #include "tasks.h"
 #include "mixer_task.h"
 #include "mixer_scheduler.h"
@@ -261,7 +262,9 @@ void mixerTask()
     // stick mode change) is not a hung radio and must not be reset; a pass
     // that hangs in the calculations above, or on the mixer lock, never gets
     // here and still is.
-    WDG_RESET();
+    // The menus task must be alive too (lifecycle.h): a stalled screen task
+    // with the RF off restarts the radio; with the RF on it never does.
+    if (lifecycleMenusAlive()) WDG_RESET();
   }
 }
 

@@ -163,10 +163,12 @@ if(UE_AUXLINK)
   endif()
   add_definitions(-DUE_AUXLINK)
 endif()
-option(UE_AUXMOD "UltraEdge s60 (ADR-0063): QX7 wireless hardware mod — no BT trainer, AUX1 on USART3 for the ESP32-C3" OFF)
+option(UE_AUXMOD "UltraEdge s60 (ADR-0063, generic since R-AUXMOD-ALL 2026-12-10): wireless hardware mod — the ESP32-C3 on the Bluetooth module's UART as AUX1, no BT trainer" OFF)
 if(UE_AUXMOD)
-  if(NOT UE_AUXLINK OR NOT FLAVOUR STREQUAL "x7")
-    message(FATAL_ERROR "UE_AUXMOD is only for the QX7 (flavour x7) with UE_AUXLINK")
+  # A target that can take the mod sets UE_AUXMOD_SUPPORTED in its branch (taranis: QX7, QX7 ACCESS, X9D+ 2019, X-Lite,
+  # X-Lite S/Pro, X9 Lite S; horus: X10 Express). Only the QX7 image is released; the others are self-build (owner 2026-12-10).
+  if(NOT UE_AUXLINK OR NOT UE_AUXMOD_SUPPORTED)
+    message(FATAL_ERROR "UE_AUXMOD needs UE_AUXLINK and a radio that supports the mod (${FLAVOUR} doesn't set UE_AUXMOD_SUPPORTED)")
   endif()
   add_definitions(-DUE_AUXMOD)
 endif()
@@ -203,10 +205,15 @@ if(USB_COMPANION)
   # the companion, not one target's incidental flags. cache FORCE so it survives the later
   # `option(USB_SERIAL ... OFF)` and drives every `if(... USB_SERIAL)` gate. (ADR-0012)
   set(USB_SERIAL ON CACHE BOOL "UltraEdge companion requires USB serial (CDC/VCP)" FORCE)
-  set(SRC ${SRC} thirdparty/ultraedge/companion_emit.cpp)
+  # R-COMPANION-GAPS (F): one file per config area beside the overlay (ue_cfg_core.h has the hook contract)
+  set(UE_OVERLAY_SRC thirdparty/ultraedge/companion_emit.cpp
+    thirdparty/ultraedge/ue_cfg_module.cpp thirdparty/ultraedge/ue_cfg_failsafe.cpp thirdparty/ultraedge/ue_cfg_checklist.cpp
+    thirdparty/ultraedge/ue_cfg_sensors.cpp thirdparty/ultraedge/ue_cfg_radio.cpp thirdparty/ultraedge/ue_cfg_hw.cpp
+    thirdparty/ultraedge/ue_cfg_ports.cpp)
+  set(SRC ${SRC} ${UE_OVERLAY_SRC})
   # UltraEdge 3.x port: the overlay is written against EdgeTX 2.12; this shim maps the names main renamed, so the
   # overlay file itself stays identical to the live UltraEdge repo (firmware/v5 in the UltraEdge project).
-  set_source_files_properties(thirdparty/ultraedge/companion_emit.cpp PROPERTIES
+  set_source_files_properties(${UE_OVERLAY_SRC} PROPERTIES
     COMPILE_OPTIONS "-include;${CMAKE_CURRENT_LIST_DIR}/thirdparty/ultraedge/compat/ue3x_compat.h")
   # module dir on the include path so companion_emit.cpp finds "protocol.h"
   # (established before add_executable(firmware) to be unambiguous for reviewers).
@@ -595,6 +602,7 @@ set(SRC
   ${SRC}
   edgetx.cpp
   warning_checks.cpp
+  lifecycle.cpp
   datastructs_model.cpp
   datastructs_radio.cpp
   functions.cpp

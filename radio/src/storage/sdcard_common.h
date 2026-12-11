@@ -44,6 +44,9 @@ const char * writeModel();
 
 extern ModelHeader modelHeaders[MAX_MODELS];
 
+// The model list's row (Model Select) of the model in use, taken from the live model
+void refreshCurrentModelHeader();
+
 // index storage vs modelslist
 void selectModel(uint8_t idx);
 const char* loadModel(uint8_t idx, bool alarms=true);

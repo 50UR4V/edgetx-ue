@@ -38,7 +38,14 @@ enum E2eBoot : uint8_t {
   E2E_BOOT_RESTART_IN_HOLD,  // restarted by the watchdog while the checks held the RF
   E2E_BOOT_CHECKS_KEY_HELD,  // with the checks, and a key held down from power-on
   E2E_BOOT_CHECKS_RTC_LOW,   // with the checks, and the RTC battery low
+  E2E_BOOT_UE_AUX_FLOOD,     // UltraEdge: AUX1 in UltraEdge mode from power-up, a peer flooding it with garbage
+  E2E_BOOT_RESTART_IN_BOOT,  // restarted by the watchdog in a boot step (serial ports)
+  E2E_BOOT_RESTART_BOOT_LOOP,// ...for the third time in a row
 };
+
+// E2E_BOOT_UE_AUX_FLOOD: prepares the radio settings and starts the flooding peer before the firmware starts
+// (scenarios_uelink.cpp, UltraEdge AUX-link builds only; a no-op elsewhere)
+void e2eUeFloodStart();
 
 struct E2eScenario {
   const char* name;

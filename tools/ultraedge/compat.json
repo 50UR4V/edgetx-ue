@@ -1,8 +1,178 @@
 {
-  "_doc": "UltraEdge self-build compatibility matrix (ADR-0049). One row per published firmware source tag on the public fork. The EdgeTX base is FIXED by the UltraEdge version: the overlay patches apply only onto the base they were authored against (docs/analysis/SELF-BUILD-FIRMWARE.md §2). Add a row when a tag is published; never edit a published row except 'status', 'exclude' and 'warn'. 'status': current (offered in the forms), pending (builds locally, not offered until its tag is public), retired. Which radios are VERIFIED is not kept here: it comes from docs/release-collateral/SUPPORTED-RADIOS.md at staging (a row with 'verified_section' uses only the SUPPORTED-RADIOS section whose heading contains that text). 'image' = the EdgeTX build container for that base (default ghcr.io/edgetx/edgetx-dev:latest). 'edgetx.version_tag' (only on a stable EdgeTX base) = EDGETX_VERSION_TAG, so EdgeTX's own version string reads it instead of 'pre-<x.y.z>-selfbuild'. 'exclude' = known not to build (reason shown); 'warn' = expected trouble, offered anyway; the release-build workflow's first run on a tag confirms or clears both.",
+  "_doc": "UltraEdge self-build compatibility matrix (ADR-0049). One row per published firmware source tag on the public fork. The EdgeTX base is FIXED by the UltraEdge version: the overlay patches apply only onto the base they were authored against (docs/analysis/SELF-BUILD-FIRMWARE.md §2). Add a row when a tag is published; never edit a published row except 'status', 'exclude', 'warn' and a new entry under 'variants' (existing build options only; the tag's source doesn't change). 'status': current (offered in the forms), pending (builds locally, not offered until its tag is public), retired. Which radios are tested in flight is not kept here: it comes from docs/release-collateral/SUPPORTED-RADIOS.md at staging (a row with 'verified_section' uses only the SUPPORTED-RADIOS section whose heading contains that text). 'image' = the EdgeTX build container for that base (default ghcr.io/edgetx/edgetx-dev:latest). 'edgetx.version_tag' (only on a stable EdgeTX base) = EDGETX_VERSION_TAG, so EdgeTX's own version string reads it instead of 'pre-<x.y.z>-selfbuild'. 'exclude' = known not to build (reason shown); 'warn' = expected trouble, offered anyway; the release-build workflow's first run on a tag confirms or clears both. 'wireless' (1.3.0+) = the radios whose release image carries the bay link + AUX1 (s52/s61-s72, universal image) and the cmake options that turn it on, as build-fw.sh does for them; other radios build without it. 'auxlink' (1.3.1+) = the radios whose standard image carries the AUX link alone (no bay link), with its options. 'variants' = extra images of a radio built beside its main one (e.g. qx7 'auxmod', s60), named <file>-<variant>; the release-build workflow builds them whenever their radio is built. A variant may set 'ui' (FULL or COMPANION: the only UI it is built with), 'stamp' (the word the firmware prints for it on the Version page, checked in the binary; default the variant's name, \"\" when the tag's source prints none) and 'release': false (the self-build form and ue-build.sh offer it; the release-build workflow skips it) or a list of radios (released only for those, e.g. auxmod: [\"qx7\"]). 'nolua' (1.3.0+) = every EdgeTX menu on the radios with 512 KB of flash, with on-radio Lua off.",
   "_license": "GPL-2.0-only",
   "repo": "50UR4V/edgetx-ue",
   "versions": [
+    {
+      "id": "1.3.1",
+      "channel": "beta",
+      "status": "current",
+      "tag": "v1.3.1",
+      "image": "ghcr.io/edgetx/edgetx-dev:latest",
+      "edgetx": {
+        "label": "main (2026-11-19), UltraEdge 3.x export",
+        "commit": "7496434c0e523ef5cab92f01bbebb67491f769f2"
+      },
+      "app": "1.8.2 (Play production 190 / open testing 191)",
+      "proto": 4,
+      "radios": "*",
+      "ui_companion": [
+        "128x64",
+        "212x64"
+      ],
+      "wireless": {
+        "radios": [
+          "pocket",
+          "zorro",
+          "qx7",
+          "tx16s"
+        ],
+        "opts": "-DUE_AUXLINK=ON -DUE_BAYLINK=ON"
+      },
+      "variants": {
+        "auxmod": {
+          "radios": [
+            "qx7",
+            "x7access",
+            "x9dp2019",
+            "xlite",
+            "xlites",
+            "x9lites",
+            "x10express"
+          ],
+          "opts": "-DUE_AUXLINK=ON -DUE_AUXMOD=ON",
+          "release": [
+            "qx7"
+          ],
+          "about": "Wireless MOD image (s60, R-AUXMOD-ALL): the ESP32-C3 soldered to the Bluetooth module's UART as AUX1; no Bluetooth trainer, a factory module held off. Only for a modded radio. Released for the QX7; self-build on the others"
+        },
+        "nolua": {
+          "radios": [
+            "pocket",
+            "zorro",
+            "qx7",
+            "x7access",
+            "tx12",
+            "tx12mk2",
+            "t8",
+            "t12",
+            "t20",
+            "tlite",
+            "tpro",
+            "tprov2",
+            "lr3pro",
+            "commando8",
+            "x9lite",
+            "x9lites",
+            "xlite",
+            "xlites",
+            "x9d",
+            "x9dp",
+            "x9dp2019",
+            "x9e"
+          ],
+          "opts": "-DLUA=NO -DLUA_MIXER=NO",
+          "ui": "FULL",
+          "stamp": "",
+          "release": false,
+          "note": "Every EdgeTX menu on a radio with 512 KB of flash, with on-radio Lua off. Self-build only"
+        }
+      },
+      "auxlink": {
+        "radios": [
+          "boxer",
+          "gx12",
+          "mt12",
+          "tx12mk2",
+          "bumblebee",
+          "v14",
+          "v14lcd",
+          "x9d",
+          "x9dp",
+          "x9e",
+          "x10",
+          "x12s",
+          "t15",
+          "t16",
+          "t18",
+          "f16",
+          "v16",
+          "tx15",
+          "gx15",
+          "tx16smk3",
+          "v12"
+        ],
+        "opts": "-DUE_AUXLINK=ON",
+        "about": "R-AUXMOD-ALL (owner 2026-12-10): the AUX link alone (no bay link) in the standard image of a radio with an AUX port. X9D / X9D Plus: AUX1 is the battery-bay serial port, RS-232 polarity (needs an inverter, R-BL-POLARITY)"
+      }
+    },
+    {
+      "id": "1.3.0",
+      "channel": "beta",
+      "status": "current",
+      "tag": "v1.3.0",
+      "image": "ghcr.io/edgetx/edgetx-dev:latest",
+      "edgetx": {
+        "label": "main (2026-11-19), UltraEdge 3.x export",
+        "commit": "7496434c0e523ef5cab92f01bbebb67491f769f2"
+      },
+      "app": "1.8.0 (Play open testing 187, then production 186)",
+      "proto": 4,
+      "radios": "*",
+      "ui_companion": [
+        "128x64",
+        "212x64"
+      ],
+      "wireless": {
+        "radios": [
+          "pocket",
+          "zorro",
+          "qx7",
+          "tx16s"
+        ],
+        "opts": "-DUE_AUXLINK=ON -DUE_BAYLINK=ON"
+      },
+      "variants": {
+        "auxmod": {
+          "radios": [
+            "qx7"
+          ],
+          "opts": "-DUE_AUXMOD=ON",
+          "about": "QX7 wireless MOD image (s60): no Bluetooth trainer, AUX1 = USART3 for the ESP32-C3. Only for a modded QX7"
+        },
+        "nolua": {
+          "radios": [
+            "pocket",
+            "zorro",
+            "qx7",
+            "x7access",
+            "tx12",
+            "tx12mk2",
+            "t8",
+            "t12",
+            "t20",
+            "tlite",
+            "tpro",
+            "tprov2",
+            "lr3pro",
+            "commando8",
+            "x9lite",
+            "x9lites",
+            "xlite",
+            "xlites",
+            "x9d",
+            "x9dp",
+            "x9dp2019",
+            "x9e"
+          ],
+          "opts": "-DLUA=NO -DLUA_MIXER=NO",
+          "ui": "FULL",
+          "stamp": "",
+          "release": false,
+          "note": "Every EdgeTX menu on a radio with 512 KB of flash, with on-radio Lua off. Self-build only"
+        }
+      }
+    },
     {
       "id": "1.2.2",
       "channel": "production",

@@ -1,2 +1,2 @@
-UltraEdge firmware source: UltraEdge-3.x c5550aebc79b86de6ebb9992a3ee206a3c4320c3 (2026-12-01)
-Exported 2026-12-01 23:24:24 by firmware/v5/export-3x.sh
+UltraEdge firmware source: UltraEdge-3.x 7df47432dab91ecac381f0c2897c126744c6ce23 (2026-12-10)
+Exported 2026-12-11 09:11:56 by firmware/v5/export-3x.sh

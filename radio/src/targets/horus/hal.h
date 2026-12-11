@@ -122,7 +122,7 @@
 
 // Serial Port (DEBUG)
 #if defined(AUX_SERIAL)
-  #if defined(RADIO_V16)
+  #if defined(RADIO_V16) || (defined(PCBREV_EXPRESS) && defined(UE_AUXMOD))   // UltraEdge R-AUXMOD-ALL: Express AUXMOD = the BT USART6
     #define AUX_SERIAL_TX_GPIO                  GPIO_PIN(GPIOG, 14) // PG.14
     #define AUX_SERIAL_RX_GPIO                  GPIO_PIN(GPIOG, 9) // PG.09
     #define AUX_SERIAL_USART                    USART6
@@ -134,7 +134,9 @@
     #define AUX_SERIAL_DMA_RX                   DMA2
     #define AUX_SERIAL_DMA_RX_STREAM            LL_DMA_STREAM_2
     #define AUX_SERIAL_DMA_RX_CHANNEL           LL_DMA_CHANNEL_5
-    #define AUX_SERIAL_PWR_GPIO               GPIO_PIN(GPIOA, 15) // PA.15
+    #if defined(RADIO_V16)
+      #define AUX_SERIAL_PWR_GPIO             GPIO_PIN(GPIOA, 15) // PA.15
+    #endif
   #else
     #define AUX_SERIAL_TX_GPIO                  GPIO_PIN(GPIOB, 10) // PB.10
     #define AUX_SERIAL_RX_GPIO                  GPIO_PIN(GPIOB, 11) // PB.11

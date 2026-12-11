@@ -164,6 +164,11 @@ volatile uint8_t _telemetryIsPolling = false;
 static void (*telemetryMirrorSendByte)(void*, uint8_t) = nullptr;
 static void* telemetryMirrorSendByteCtx = nullptr;
 
+bool telemetryMirrorAttached()
+{
+  return telemetryMirrorSendByte != nullptr;
+}
+
 void telemetrySetMirrorCb(void* ctx, void (*fct)(void*, uint8_t))
 {
   telemetryMirrorSendByte = nullptr;
@@ -202,7 +207,9 @@ void telemetryStart()
 
 void telemetryStop()
 {
-  if (!timer_is_created(&telemetryTimer)) {
+  // Stop the polling timer if it exists (the condition was inverted: the timer
+  // was only "stopped" when it had never been created).
+  if (timer_is_created(&telemetryTimer)) {
     timer_stop(&telemetryTimer);
   }
 }

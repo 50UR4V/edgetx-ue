@@ -19,6 +19,8 @@
 #include "timers.h"
 #include "switches.h"
 #include "os/timer.h"
+#include "storage/storage.h"
+#include "storage/sdcard_common.h"
 
 #include <chrono>
 #include <thread>
@@ -118,3 +120,37 @@ E2E_SCENARIO(slow_logic_survives_timer_task_stall)
   E2E_CHECK(stallTicks.load() >= 200);
   E2E_CHECK(stallTimerSeconds.load() >= 2);
 }
+
+#if !defined(STORAGE_MODELSLIST)
+// R-MODELSYNC (field report 2026-12-06): a model renamed from outside the menu
+// (the companion link, Lua) kept its old name in the radio's Model Select list
+// until a restart: only the menu refreshed modelHeaders[]. The storage write
+// does it now, as the colour radios refresh their model cell there.
+E2E_SCENARIO(model_list_follows_a_rename_from_outside_the_menu)
+{
+  static char before[sizeof(g_model.header.name) + 1];
+  static char after[sizeof(g_model.header.name) + 1];
+  e2eOnMenusTask([]() {
+    memcpy(before, modelHeaders[g_eeGeneral.currModel].name, sizeof(g_model.header.name));
+  });
+  // what cfgSet(CFG_MODEL_NAME) does: the live name, then storageDirty
+  e2eWithModel([]() {
+    memset(g_model.header.name, ' ', sizeof(g_model.header.name));
+    memcpy(g_model.header.name, "RENAMED", 7);
+  });
+  e2eOnMenusTask([]() {
+    storageDirty(EE_MODEL);
+    storageCheck(true);
+    memcpy(after, modelHeaders[g_eeGeneral.currModel].name, sizeof(g_model.header.name));
+  });
+  E2E_CHECK(strncmp(before, "RENAMED", 7) != 0);
+  E2E_CHECK(strncmp(after, "RENAMED", 7) == 0);
+  // and the push path's call: the row is the live model's header, all of it
+  e2eWithModel([]() { memcpy(g_model.header.name, "PUSHED ", 7); });
+  e2eOnMenusTask([]() {
+    refreshCurrentModelHeader();
+    memcpy(after, modelHeaders[g_eeGeneral.currModel].name, sizeof(g_model.header.name));
+  });
+  E2E_CHECK(strncmp(after, "PUSHED", 6) == 0);
+}
+#endif

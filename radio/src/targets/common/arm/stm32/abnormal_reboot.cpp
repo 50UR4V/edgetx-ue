@@ -110,6 +110,19 @@ bool abnormalRebootTakeChecksHold()
   _CHECKS_HOLD_REG = 0;
   return held;
 }
+
+// RTC backup register 4: the lifecycle record (lifecycle_record.h). Like the
+// checks hold it survives resets; a board without an open backup domain
+// reads back nothing valid and keeps the old behaviour.
+#if defined(TAMP)
+  #define _LIFECYCLE_REG TAMP->BKP4R
+#else
+  #define _LIFECYCLE_REG RTC->BKP4R
+#endif
+
+uint32_t abnormalRebootReadStage() { return _LIFECYCLE_REG; }
+
+void abnormalRebootWriteStage(uint32_t record) { _LIFECYCLE_REG = record; }
 #endif
 
 uint32_t abnormalRebootGetCmd()

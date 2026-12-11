@@ -49,6 +49,7 @@ enum AlertId : uint8_t {
   ALERT_BOOT_RTC_BATTERY = 17,
   ALERT_BOOT_EXT_ANTENNA = 18,     // reserved: the antenna question stays on the radio
   ALERT_BOOT_SOUND_OFF = 19,
+  ALERT_BOOT_RESTARTED = 20,      // p0: lifecycle stage it stopped in, p1: resets in boot in a row
 
   // one-off notices
   ALERT_ANTENNA_BAD = 32,

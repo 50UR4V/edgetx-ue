@@ -44,6 +44,11 @@ int serialGetModePort(int mode);
 void initSerialPorts();
 void serialInit(uint8_t port_nr, int mode);
 void serialStop(uint8_t port_nr);
+#if defined(UE_AUXLINK)
+// UltraEdge R1: open / close the ports in UltraEdge mode (the link layer's lifecycle, menus task)
+void serialUltraEdgeOpen();
+void serialUltraEdgeClose();
+#endif
 
 #if !defined(BOOT)
 // Serial port configured as SBUS trainer input (inverted or not), or -1

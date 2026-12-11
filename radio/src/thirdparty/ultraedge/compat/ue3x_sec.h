@@ -10,7 +10,9 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>
 #include "../../radio/src/thirdparty/ultraedge/protocol.h"
+#include "../../radio/src/thirdparty/ultraedge/ue_cfg_route.h"
 
 namespace ue3xsec {
 
@@ -113,6 +115,11 @@ inline bool cfgRefusedWhileLive(uint16_t id, uint8_t numModules)
     case CFG_PRE_THRPOS:
     case CFG_GEN_USB_MODE:    // S-23: how the radio is reached at the next plug
     case CFG_GEN_AUX1_MODE:   // S-23: the wireless port on or off
+    // R-COMPANION-GAPS (reserved by F, filled by the batches): what redirects the RF or the link
+    case CFG_FS_SET_ALL:      // (a) "channels => failsafe"
+    case CFG_GEN_INT_MODULE:  // (f) internal module type
+    case CFG_GEN_INT_BAUD:    // (f) internal module baud rate
+    case CFG_GEN_ANTENNA:     // (f) external antenna
       return true;
     default:
       break;
@@ -121,8 +128,48 @@ inline bool cfgRefusedWhileLive(uint16_t id, uint8_t numModules)
   if (id >= CFG_MOD_BASE && id < (uint32_t)CFG_MOD_BASE + ((uint32_t)numModules << 4)) return true;
   // output reverse of any channel
   if (id >= CFG_OUT_BASE && id < CFG_OUTROW_BASE && (id & 0x0F) == OUT_REVERSE) return true;
+  // R-COMPANION-GAPS families, refused over their whole span so a sub-field added later is refused by default:
+  // failsafe values (a), serial port mode / power (f), switch type (e); flex inputs (e) except their name.
+  if (uecfg::inSpan(id, CFG_FS_BASE, uecfg::FS_SPAN)) return true;
+  if (uecfg::inSpan(id, CFG_SER_BASE, uecfg::SER_SPAN)) return true;
+  if (uecfg::inSpan(id, CFG_SWTYPE_BASE, uecfg::SWTYPE_SPAN)) return true;
+  if (uecfg::inSpan(id, CFG_FLEX_BASE, uecfg::FLEX_SPAN)) return (id & 0x0F) != FX_NAME;
   return false;
 }
+
+// R-COMPANION-GAPS Q1 (owner 2026-12-08): a whole-model save of the active model while it may be live goes through, but
+// the radio keeps its own RF module settings and failsafe: a typed write of those is refused while live, and a model
+// file must not be the way round that. take() before the file is read (with the live answer of that moment), putBack()
+// after: true if the file's values differed and the radio's were put back (the caller marks the model dirty so the card
+// gets the kept values, and flags the push ACK, PUSH_ACK_KEPT_RF). Model = ModelData (template so it is testable alone).
+// Use it as a static instance only (no constructor; zero-initialised).
+template <class Model>
+struct LiveRfKeep {
+  decltype(Model::moduleData) md;
+  decltype(Model::failsafeChannels) fs;
+  decltype(((Model*)nullptr)->header.modelId) rx;   // receiver numbers (R-COMPANION-GAPS b): not in moduleData
+  bool armed;   // no initializer: a static instance is zero-initialised (no start-up code); use it as a static
+  void take(const Model& m, bool live)
+  {
+    armed = live;
+    if (!live) return;
+    memcpy(md, m.moduleData, sizeof(md));
+    memcpy(fs, m.failsafeChannels, sizeof(fs));
+    memcpy(rx, m.header.modelId, sizeof(rx));
+  }
+  bool putBack(Model& m)
+  {
+    if (!armed) return false;
+    armed = false;
+    bool differed = memcmp(md, m.moduleData, sizeof(md)) != 0 || memcmp(fs, m.failsafeChannels, sizeof(fs)) != 0 ||
+                    memcmp(rx, m.header.modelId, sizeof(rx)) != 0;
+    memcpy(m.moduleData, md, sizeof(md));
+    memcpy(m.failsafeChannels, fs, sizeof(fs));
+    memcpy(m.header.modelId, rx, sizeof(rx));
+    return differed;
+  }
+  void disarm() { armed = false; }
+};
 
 // S-02 amendment (owner 2026-12-01): Bind and Range test from the app work while a receiver is linked, as on the radio:
 // a range check needs the receiver linked, and companion builds have no on-radio module page. Refused only while a module

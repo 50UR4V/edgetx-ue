@@ -10,6 +10,7 @@
 #pragma once
 #include "edgetx.h"
 #include "hal/usb_driver.h"
+#include "ue_usb_mode.h"
 #include "serial.h"
 #include "ue_bay_logic.h"
 #include "ue_pair_logic.h"
@@ -63,11 +64,10 @@ inline bool askOnPlug()
   return getSelectedUsbMode() == USB_UNSELECTED_MODE && g_eeGeneral.USBMode == USB_UNSELECTED_MODE;
 #endif
 }
+// This session's mode, else what the next plug-in starts, the active model's USB mode included (ue_usb_mode.h)
 inline int usbNow()
 {
-  int m = getSelectedUsbMode();
-  if (m == USB_UNSELECTED_MODE) m = (g_eeGeneral.USBMode == USB_UNSELECTED_MODE) ? USB_SERIAL_MODE : g_eeGeneral.USBMode;
-  return m;
+  return ueusb::now(getSelectedUsbMode(), g_model.usbMode, g_eeGeneral.USBMode, USB_MAX_MODE);
 }
 inline uint8_t now() { return connOf(usbKind(usbNow()), ueRouteGet(), BAY, auxAvail()); }
 inline uint8_t saved()
