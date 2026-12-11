@@ -65,6 +65,13 @@ enum SerialHWOption {
   ETX_HWOption_ONEBIT, // one-bit sampling
 };
 
+// Receive health of a serial port, for diagnostics
+struct etx_serial_rx_stats {
+  uint32_t errors;    // overrun / noise / framing / parity events seen
+  uint32_t drops;     // bytes dropped because the RX FIFO was full
+  uint32_t overruns;  // RX DMA ring laps (unread data overwritten, resynced)
+};
+
 typedef struct {
 
   // Init serial communication
@@ -118,5 +125,8 @@ typedef struct {
   void (*setReceiveCb)(void* ctx, void (*on_receive)(uint8_t*, uint32_t));
   void (*setIdleCb)(void* ctx, void (*on_idle)(void*), void* param);
   void (*setBaudrateCb)(void* ctx, void (*on_set_baudrate)(uint32_t));
+
+  // Receive health since init (optional; nullptr = not tracked)
+  void (*getRxStats)(void* ctx, struct etx_serial_rx_stats* stats);
 
 } etx_serial_driver_t;

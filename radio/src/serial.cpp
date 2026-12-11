@@ -459,13 +459,15 @@ void serialInit(uint8_t port_nr, int mode)
     // Drop the trainer input before the driver context goes away
     sbusTrainerReleaseCtx(state->usart_ctx);
 #endif
+    // Clear the consumers' callbacks *before* the driver context goes away:
+    // another task (e.g. the telemetry mirror in the timer task) may otherwise
+    // still call sendByte() on a context the driver has just freed.
+    if (state->mode != UART_MODE_NONE) {
+      serialSetCallBacks(state->mode, nullptr, state->port);
+    }
     auto drv = state->port->uart;
     if (drv && drv->deinit && state->usart_ctx) {
       drv->deinit(state->usart_ctx);
-    }
-    if (state->mode != UART_MODE_NONE) {
-      // Clear callbacks
-      serialSetCallBacks(state->mode, nullptr, state->port);
     }
     memset(state, 0, sizeof(SerialPortState));
   }
@@ -553,9 +555,36 @@ void initSerialPorts()
 {
   for (uint8_t port_nr = 0; port_nr < MAX_AUX_SERIAL; port_nr++) {
     auto mode = getSerialPortMode(port_nr);
+#if defined(UE_AUXLINK)
+    // UltraEdge R1 (LIFECYCLE-REVIEW-2026-12-10): a port in UltraEdge mode stays closed at boot. The radio boots to a
+    // flyable state without the link layer; ueLifeTick() opens it (serialUltraEdgeOpen) once boot is complete, the
+    // watchdog runs and the module on the port has finished its own boot output. Every other mode keeps the stock order.
+    if (mode == UART_MODE_ULTRAEDGE) continue;
+#endif
     serialInit(port_nr, mode);
   }
 }
+
+#if defined(UE_AUXLINK)
+// UltraEdge R1: the link layer's ports. Menus task (ueLifeTick / ueStop). Open: every port whose saved mode is
+// UltraEdge and that isn't open yet. Close: every open port in UltraEdge mode (driver deinit, port power off).
+void serialUltraEdgeOpen()
+{
+  for (uint8_t port_nr = 0; port_nr < MAX_AUX_SERIAL; port_nr++) {
+    auto state = getSerialPortState(port_nr);
+    if (state && !state->port && getSerialPortMode(port_nr) == UART_MODE_ULTRAEDGE)
+      serialInit(port_nr, UART_MODE_ULTRAEDGE);
+  }
+}
+
+void serialUltraEdgeClose()
+{
+  for (uint8_t port_nr = 0; port_nr < MAX_AUX_SERIAL; port_nr++) {
+    auto state = getSerialPortState(port_nr);
+    if (state && state->port && state->mode == UART_MODE_ULTRAEDGE) serialStop(port_nr);
+  }
+}
+#endif
 
 int serialGetMode(uint8_t port_nr)
 {

@@ -76,5 +76,9 @@ uint32_t stm32_usart_get_baudrate(const stm32_usart_t* usart);
 void stm32_usart_set_baudrate(const stm32_usart_t* usart, uint32_t baudrate);
 void stm32_usart_set_hw_option(const stm32_usart_t* usart, uint32_t option);
 void stm32_usart_isr(const stm32_usart_t* usart, etx_serial_callbacks_t* cb);
+// RX error flags (overrun, noise, framing, parity) currently set: status read only
+bool stm32_usart_rx_errors_pending(const stm32_usart_t* usart);
+// Clear RX error flags and drop the pending byte; only while no RX DMA stream runs
+void stm32_usart_clear_rx_errors(const stm32_usart_t* usart);
 void stm32_usart_tx_dma_isr(const stm32_usart_t* usart);
 

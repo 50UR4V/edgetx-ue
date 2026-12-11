@@ -90,7 +90,14 @@ uint8_t getLanguageId(const char* lang)
       return i;
     }
   }
+#if defined(UI_COMPANION)
+  // UltraEdge 3.x: the companion image's table holds English only (ui_companion_stubs.cpp), so LANG_EN (5) would index
+  // past it for any other stored code (a radio.yml from stock EdgeTX with ttsLanguage "de", or the app's voice language,
+  // R-COMPANION-GAPS d). English is entry 0 there.
+  return 0;
+#else
   return LANG_EN;
+#endif
 }
 
 #if !defined(ALL_LANGS) || defined(BOOT)

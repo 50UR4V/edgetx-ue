@@ -34,6 +34,7 @@
 
 #include "e2e.h"
 #include "hal/abnormal_reboot.h"
+#include "lifecycle_record.h"
 
 #include <atomic>
 #include <chrono>
@@ -60,6 +61,8 @@ __attribute__((weak)) void simuAuxSerialStart(uint8_t, uint32_t, uint8_t) {}
 __attribute__((weak)) void simuAuxSerialStop(uint8_t) {}
 __attribute__((weak)) void simuAuxSerialSetBaudrate(uint8_t, uint32_t) {}
 __attribute__((weak)) void simuAuxSerialSendBuffer(uint8_t, const uint8_t*, uint32_t) {}
+// scenarios_uelink.cpp defines it in UltraEdge AUX-link builds
+__attribute__((weak)) void e2eUeFloodStart() {}
 
 static int failures = 0;
 static std::string sdPath;
@@ -127,6 +130,15 @@ static bool boot(E2eBoot how)
   bool checks = (how != E2E_BOOT_PLAIN);
   if (how == E2E_BOOT_RESTART || how == E2E_BOOT_RESTART_IN_HOLD)
     simuSetRebootState(ARC_Watchdog, how == E2E_BOOT_RESTART_IN_HOLD);
+  // where the radio was when it stopped (lifecycle_record.h)
+  extern void simuSetLifecycleRecord(uint32_t);
+  if (how == E2E_BOOT_RESTART || how == E2E_BOOT_RESTART_IN_HOLD)
+    simuSetLifecycleRecord(lifecycle::encode(lifecycle::STAGE_RUN, 0));
+  if (how == E2E_BOOT_RESTART_IN_BOOT || how == E2E_BOOT_RESTART_BOOT_LOOP) {
+    simuSetRebootState(ARC_Watchdog, false);
+    simuSetLifecycleRecord(lifecycle::encode(
+        lifecycle::STAGE_SERIAL_PORTS, how == E2E_BOOT_RESTART_BOOT_LOOP ? 2 : 0));
+  }
 
   namespace fs = std::filesystem;
   fs::path sd = fs::temp_directory_path() /
@@ -148,6 +160,7 @@ static bool boot(E2eBoot how)
   extern uint16_t simuRtcBatteryVoltage;
   simuRtcBatteryVoltage = (how == E2E_BOOT_CHECKS_RTC_LOW) ? 150 : 300;
   if (how == E2E_BOOT_CHECKS_KEY_HELD) simuSetKey(KEY_EXIT, true);
+  if (how == E2E_BOOT_UE_AUX_FLOOD) { checks = false; e2eUeFloodStart(); }
   if (checks) simuStartWithChecks();
   else simuStart(false);
 

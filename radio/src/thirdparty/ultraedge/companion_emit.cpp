@@ -58,7 +58,15 @@
 #include "model_init.h"                       // s36: setModelDefaults (new blank model, mono)
 #include "storage/yaml/yaml_tree_walker.h"   // s36: apply one global-function entry with EdgeTX's own YAML parser
 #include "storage/yaml/yaml_parser.h"
+#include "ue_clock.h"          // R-RADIO-CLOCK: CFG_GEN_RTC_NOW text form, host-tested (ue_clock_test.cpp)
 #include "ue_trims.h"          // s68: the trim-op gate and the live-value keep, host-tested (ue_trims_test.cpp)
+#include "ue_sensors.h"        // R-COMPANION-GAPS (c): which sensor rows EdgeTX shows (ue_sensors_test.cpp)
+#include "ue_life.h"           // R1: the link layer's lifecycle, host-tested (ue_life_test.cpp)
+#include "serial.h"            // R1: serialUltraEdgeOpen/Close (UE_AUXLINK)
+#if __has_include("lifecycle.h")
+#include "lifecycle.h"         // R4 (core): boot watchdog, stage record, safe mode, menus liveness
+#define UE_HAS_CORE_LIFECYCLE 1
+#endif
 #include "storage/yaml/yaml_datastructs.h"
 #include "protocol.h"
 extern FIL g_oLogFile;              // s54: logs.cpp — the flight log being recorded must not be overwritten/deleted
@@ -70,13 +78,15 @@ extern FIL g_oLogFile;              // s54: logs.cpp — the flight log being re
   #else
     #define UE_STAMP_VARIANT " companion"
   #endif
+#elif defined(UE_AUXMOD)
+  #define UE_STAMP_VARIANT " auxmod"   // R-AUXMOD-ALL: a colour radio's AUXMOD image (X10 Express, self-build)
 #else
   #define UE_STAMP_VARIANT ""
 #endif
 
 // ---------------------------------------------------------------------------
 // UE_DEBUG_CRUMBS — power-off-surviving breadcrumbs for diagnosing the colorlcd
-// (TX16S) shutdown. The companion tick runs in the 10ms timer-service task; we
+// (TX16S) shutdown. The companion tick runs in the menus task (systemMain, main.cpp; ADR-0020); we
 // only set a RAM stage code there (cheap, no I/O) and flush it to the SD card
 // from the MAIN task (ueCrumbFlush(), called from perMain) where FatFs is safe.
 // Entirely compiled out unless -DUE_DEBUG_CRUMBS, so normal builds are unchanged.
@@ -299,8 +309,13 @@ static bool ueModelMayBeLive()   // ue3x-sec
 // boundary — only model/radio SETTINGS, never the control path. Persistence uses
 // EdgeTX's own storageDirty(), the same path the radio's menus use.
 
-// Build a CONFIG_VALUE payload: [field_id(2), type(1), len(1), bytes...].
-static size_t cfgValuePayload(uint16_t id, uint8_t type, const uint8_t* data,
+// R-COMPANION-GAPS (F): the value and row helpers (cfgValuePayload, v*, setStrField, RowDef, mk*) live in ue_cfg_core.h,
+// shared with the per-area files ue_cfg_<area>.cpp; uecfg::areaOf (ue_cfg_route.h) sends each new id to its area.
+#include "ue_cfg_core.h"
+
+// Build a CONFIG_VALUE payload: [field_id(2), type(1), len(1), bytes...].   (R-COMPANION-GAPS F: no longer static,
+// declared in ue_cfg_core.h for the area files; same code)
+size_t cfgValuePayload(uint16_t id, uint8_t type, const uint8_t* data,
                               uint8_t len, uint8_t* out) {
   out[0] = (uint8_t)(id & 0xFF); out[1] = (uint8_t)(id >> 8);
   out[2] = type; out[3] = len;
@@ -318,9 +333,9 @@ static size_t cfgValuePayload(uint16_t id, uint8_t type, const uint8_t* data,
 static inline uint8_t outChannel(uint16_t id) { return (uint8_t)((id >> 4) & 0xFF); }
 static inline uint8_t outSub(uint16_t id)     { return (uint8_t)(id & 0x0F); }
 
-static void putI16(uint8_t* b, int16_t v) { b[0] = (uint8_t)(v & 0xFF); b[1] = (uint8_t)((uint16_t)v >> 8); }
+void putI16(uint8_t* b, int16_t v) { b[0] = (uint8_t)(v & 0xFF); b[1] = (uint8_t)((uint16_t)v >> 8); }
 
-static size_t strTrim(const char* src, uint8_t cap, char* tmp) {
+size_t strTrim(const char* src, uint8_t cap, char* tmp) {
   uint8_t n = cap; for (uint8_t i = 0; i < cap; ++i) tmp[i] = src[i];
   while (n > 0 && (tmp[n-1] == ' ' || tmp[n-1] == '\0')) n--;
   return n;
@@ -430,19 +445,19 @@ static uint8_t cfgSetTimer(uint16_t id, uint8_t type, const uint8_t* data, uint8
 // discrete source/switch/curve/multiplex selectors; their weight/offset (which
 // ride EdgeTX's source-value accessor and feed the control path) are deferred to
 // the picker pass rather than written with an approximate mapping.
-static void putI16v(uint8_t* b, int16_t v) { b[0]=(uint8_t)(v&0xFF); b[1]=(uint8_t)((uint16_t)v>>8); }
-static size_t vI16(uint16_t id, int16_t v, uint8_t* out) { uint8_t b[2]; putI16v(b,v); return cfgValuePayload(id,T_I16,b,2,out); }
-static size_t vU16(uint16_t id, uint16_t v, uint8_t* out) { uint8_t b[2]={(uint8_t)(v&0xFF),(uint8_t)(v>>8)}; return cfgValuePayload(id,T_U16,b,2,out); }
-static size_t vBool(uint16_t id, uint8_t v, uint8_t* out) { uint8_t b=v?1:0; return cfgValuePayload(id,T_BOOL,&b,1,out); }
-static size_t vEnum(uint16_t id, uint8_t v, uint8_t* out) { return cfgValuePayload(id,T_ENUM,&v,1,out); }
-static size_t vStr(uint16_t id, const char* s, uint8_t cap, uint8_t* out) { char t[24]; uint8_t n=(uint8_t)strTrim(s,cap,t); return cfgValuePayload(id,T_STR,(const uint8_t*)t,n,out); }
-static uint8_t setStrField(char* dst, uint8_t cap, uint8_t type, const uint8_t* d, uint8_t len) {
+void putI16v(uint8_t* b, int16_t v) { b[0]=(uint8_t)(v&0xFF); b[1]=(uint8_t)((uint16_t)v>>8); }
+size_t vI16(uint16_t id, int16_t v, uint8_t* out) { uint8_t b[2]; putI16v(b,v); return cfgValuePayload(id,T_I16,b,2,out); }
+size_t vU16(uint16_t id, uint16_t v, uint8_t* out) { uint8_t b[2]={(uint8_t)(v&0xFF),(uint8_t)(v>>8)}; return cfgValuePayload(id,T_U16,b,2,out); }
+size_t vBool(uint16_t id, uint8_t v, uint8_t* out) { uint8_t b=v?1:0; return cfgValuePayload(id,T_BOOL,&b,1,out); }
+size_t vEnum(uint16_t id, uint8_t v, uint8_t* out) { return cfgValuePayload(id,T_ENUM,&v,1,out); }
+size_t vStr(uint16_t id, const char* s, uint8_t cap, uint8_t* out) { char t[24]; uint8_t n=(uint8_t)strTrim(s,cap,t); return cfgValuePayload(id,T_STR,(const uint8_t*)t,n,out); }
+uint8_t setStrField(char* dst, uint8_t cap, uint8_t type, const uint8_t* d, uint8_t len) {
   if (type!=T_STR) return NACK_BAD_TYPE; if (len>cap) return NACK_BAD_LENGTH;
   // NUL-pad, not space-pad (docs/40). EdgeTX stores these names NUL-terminated and its own consumers
   // rely on it: playCustomFunctionFile() copies the whole SF play.name field and appends ".wav", so a
   // space-padded name became "/SOUNDS/en/althld  .wav" — unresolvable on the phone AND a real radio.
   for (uint8_t i=0;i<cap;++i) dst[i]=(i<len)?(char)d[i]:'\0'; storageDirty(EE_MODEL); return 0; }
-static int16_t rdI16(const uint8_t* d){ return (int16_t)(d[0]|(d[1]<<8)); }
+int16_t rdI16(const uint8_t* d){ return (int16_t)(d[0]|(d[1]<<8)); }
 
 // ---- Weight/Offset (SourceNumVal fields) — control-path-adjacent, docs/13 -----
 // Inputs/Mixes weight & offset are 11-bit SourceNumVal fields: a literal number,
@@ -469,8 +484,7 @@ static uint8_t setNumVal(uint8_t t, const uint8_t* d, uint8_t len, int lo, int h
 
 static uint8_t listUsedExpos();   // fwd decl: used-expo count for the Inputs list (docs/13)
 
-static inline uint16_t itemOf(uint16_t id, uint16_t base){ return (uint16_t)((id-base)/ITEM_STRIDE); }
-static inline uint8_t  subOf (uint16_t id, uint16_t base){ return (uint8_t)((id-base)%ITEM_STRIDE); }
+// (itemOf, subOf: ue_cfg_core.h)
 
 // ---- Inputs (ExpoData) ----
 static size_t inGet(uint16_t id, uint8_t* out){ uint16_t i=itemOf(id,CFG_INPUT_BASE); if(i>=MAX_EXPOS) return 0; ExpoData* e=ue3xExpo((uint8_t)i);   // ue3x-arena
@@ -701,8 +715,11 @@ static uint8_t teSet(uint16_t id, uint8_t t, const uint8_t* d, uint8_t len){ uin
   switch(subOf(id,CFG_TELEM_BASE)){
     case TE_LABEL:return setStrField(s->label,TELEM_LABEL_LEN,t,d,len);
     case TE_UNIT: if(t!=T_U16||len!=2)return NACK_BAD_TYPE; if((d[0]|(d[1]<<8))>UNIT_TEXT)return NACK_OUT_OF_RANGE;   // ue3x-sec (S-22): a unit a sensor can have
+      if(s->unit!=(uint8_t)(d[0]|(d[1]<<8))) telemetryItems[i].clear();   // R-COMPANION-GAPS (c): as the sensor menu (:196)
       s->unit=(uint8_t)(d[0]|(d[1]<<8)); storageDirty(EE_MODEL); return 0;   // ue3x-sec
-    case TE_PREC: if(t!=T_ENUM||len!=1)return NACK_BAD_TYPE; if(d[0]>2)return NACK_OUT_OF_RANGE; s->prec=d[0]; storageDirty(EE_MODEL); return 0;
+    case TE_PREC: if(t!=T_ENUM||len!=1)return NACK_BAD_TYPE; if(d[0]>2)return NACK_OUT_OF_RANGE;
+      if(s->prec!=d[0]) telemetryItems[i].clear();   // R-COMPANION-GAPS (c): as the sensor menu (:205)
+      s->prec=d[0]; storageDirty(EE_MODEL); return 0;
     default: return NACK_UNKNOWN_FIELD; } }
 
 // ---- Row summaries (T_STR shown on LINK rows in the parent list) ------------
@@ -932,15 +949,43 @@ static uint8_t modSet(uint16_t id, uint8_t t, const uint8_t* d, uint8_t len) {
       if (d[0] >= ueModTypeReal()) return NACK_OUT_OF_RANGE;   // ue3x-sec
       { int ty = enum_ModuleType[d[0]].id;   // ue3x-sec (S-22): only a type this radio offers in that bay, as its own menu does
         if (ty != MODULE_TYPE_NONE && !(m == INTERNAL_MODULE ? isInternalModuleAvailable(ty) : isExternalModuleAvailable(ty))) return NACK_OUT_OF_RANGE; }   // ue3x-sec
-      md->type = (uint8_t)enum_ModuleType[d[0]].id; storageDirty(EE_MODEL); return 0; }   // ue3x-sec
+      if (md->type != (uint8_t)enum_ModuleType[d[0]].id) setModuleType(m, (uint8_t)enum_ModuleType[d[0]].id);   // R-COMPANION-GAPS (b): as the menu (defaults for the new type)
+      storageDirty(EE_MODEL); return 0; }   // ue3x-sec
     case MOD_CHANNELS:{ if (t != T_U16 || len != 2) return NACK_BAD_TYPE; uint16_t v = d[0]|(d[1]<<8); if (v < 8 || v > 16) return NACK_OUT_OF_RANGE;   // ue3x-sec
       if (!ue3xsec::channelRangeOk(md->channelsStart, v, MAX_OUTPUT_CHANNELS)) return NACK_OUT_OF_RANGE;   // ue3x-sec (S-22): start + count stay inside the channels
-      md->channelsCount = (int8_t)((int)v - 8); storageDirty(EE_MODEL); return 0; }   // ue3x-sec
+      md->channelsCount = (int8_t)((int)v - 8); if (md->type == MODULE_TYPE_PPM) setDefaultPpmFrameLength(m);   // R-COMPANION-GAPS (b): as the menu
+      storageDirty(EE_MODEL); return 0; }   // ue3x-sec
     case MOD_CHSTART: { if (t != T_U16 || len != 2) return NACK_BAD_TYPE; uint16_t v = d[0]|(d[1]<<8); if (v > 24) return NACK_OUT_OF_RANGE;   // ue3x-sec
       if (!ue3xsec::channelRangeOk(v, (unsigned)(md->channelsCount + 8), MAX_OUTPUT_CHANNELS)) return NACK_OUT_OF_RANGE;   // ue3x-sec (S-22)
       md->channelsStart = (uint8_t)v; storageDirty(EE_MODEL); return 0; }   // ue3x-sec
     case MOD_FAILSAFE:{ if (t != T_ENUM || len != 1) return NACK_BAD_TYPE; if (d[0] > 4) return NACK_OUT_OF_RANGE; md->failsafeMode = d[0]; storageDirty(EE_MODEL); return 0; }
     default: return NACK_UNKNOWN_FIELD; } }
+
+// R-COMPANION-GAPS (F): an id that uecfg::areaOf gives to an area is answered by that area's hook only (ue_cfg_core.h);
+// unanswered = NACK_UNKNOWN_FIELD. It never reaches the trainer or telemetry branches below.
+static uecfg::Area ueCfgArea(uint16_t id) { return uecfg::areaOf(id, NUM_MODULES, MAX_TELEMETRY_SENSORS); }
+#if defined(SIMU)
+static UeCfgAreaHooks UE_CFG_AREAS[uecfg::AREA_RESERVED] = {   // native tests may swap a hook in (ueTestSetAreaHooks)
+#else
+static const UeCfgAreaHooks UE_CFG_AREAS[uecfg::AREA_RESERVED] = {   // index = uecfg::Area; AREA_CORE has none
+#endif
+  { nullptr, nullptr, nullptr },
+  { ueCfgChecklistGet, ueCfgChecklistSet, ueCfgChecklistRow },
+  { ueCfgFailsafeGet,  ueCfgFailsafeSet,  ueCfgFailsafeRow },
+  { ueCfgModuleGet,    ueCfgModuleSet,    ueCfgModuleRow },
+  { ueCfgSensorsGet,   ueCfgSensorsSet,   ueCfgSensorsRow },
+  { ueCfgRadioGet,     ueCfgRadioSet,     ueCfgRadioRow },
+  { ueCfgHwGet,        ueCfgHwSet,        ueCfgHwRow },
+  { ueCfgPortsGet,     ueCfgPortsSet,     ueCfgPortsRow },
+};
+static size_t ueCfgAreaGet(uecfg::Area a, uint16_t id, uint8_t* out) {
+  size_t n = 0;
+  return (a < uecfg::AREA_RESERVED && UE_CFG_AREAS[a].get(id, out, n)) ? n : 0;   // AREA_RESERVED: no owner yet
+}
+static uint8_t ueCfgAreaSet(uecfg::Area a, uint16_t id, uint8_t type, const uint8_t* data, uint8_t len) {
+  uint8_t nack = NACK_UNKNOWN_FIELD;
+  return (a < uecfg::AREA_RESERVED && UE_CFG_AREAS[a].set(id, type, data, len, nack)) ? nack : (uint8_t)NACK_UNKNOWN_FIELD;
+}
 
 static size_t cfgGet(uint16_t id, uint8_t* out) {
   switch (id) {
@@ -1015,6 +1060,11 @@ static size_t cfgGet(uint16_t id, uint8_t* out) {
     case CFG_GEN_SILENT_BOOT:{ uint8_t b = g_eeGeneral.dontPlayHello ? 1 : 0; return cfgValuePayload(id, T_BOOL, &b, 1, out); }
     case CFG_GEN_AUDIO_MUTE: { uint8_t b = g_eeGeneral.audioMuteEnable ? 1 : 0; return cfgValuePayload(id, T_BOOL, &b, 1, out); }
     case CFG_GEN_RTC_WARN:   { uint8_t b = g_eeGeneral.disableRtcWarning ? 1 : 0; return cfgValuePayload(id, T_BOOL, &b, 1, out); }
+#if defined(RTCLOCK)
+    case CFG_GEN_RTC_NOW:    { struct gtm t; gettime(&t); char c[ueclock::LEN];   // R-RADIO-CLOCK
+      ueclock::format(ueclock::Fields{t.tm_year + TM_YEAR_BASE, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec}, c);
+      return cfgValuePayload(id, T_STR, (const uint8_t*)c, ueclock::LEN, out); }
+#endif
     case CFG_GEN_VOLUME:     { uint16_t v=(uint16_t)(g_eeGeneral.speakerVolume + VOLUME_LEVEL_DEF); uint8_t b[2]={(uint8_t)(v&0xFF),(uint8_t)(v>>8)}; return cfgValuePayload(id, T_U16, b, 2, out); }
     case CFG_GEN_PITCH:      { uint16_t v=(uint16_t)g_eeGeneral.speakerPitch; uint8_t b[2]={(uint8_t)(v&0xFF),(uint8_t)(v>>8)}; return cfgValuePayload(id, T_U16, b, 2, out); }
     case CFG_GEN_BEEP_VOL:   { int16_t v=(int16_t)g_eeGeneral.beepVolume; uint8_t b[2]={(uint8_t)(v&0xFF),(uint8_t)((v>>8)&0xFF)}; return cfgValuePayload(id, T_I16, b, 2, out); }
@@ -1035,6 +1085,7 @@ static size_t cfgGet(uint16_t id, uint8_t* out) {
     case CFG_GEN_WARN_RSSI:  { uint8_t b = g_eeGeneral.disableRssiPoweroffAlarm ? 1 : 0; return cfgValuePayload(id, T_BOOL, &b, 1, out); }
     case CFG_GEN_ALARMS_FLASH:{ uint8_t b = g_eeGeneral.alarmsFlash ? 1 : 0; return cfgValuePayload(id, T_BOOL, &b, 1, out); }
     default:
+      if (uecfg::Area a = ueCfgArea(id)) return ueCfgAreaGet(a, id, out);   // R-COMPANION-GAPS (F)
       if (id >= CFG_SWNAME_BASE && id < CFG_SWNAME_BASE + MAX_SWITCHES) {   // Set 3b: switch custom name
         uint16_t i = id - CFG_SWNAME_BASE; if (i >= switchGetMaxSwitches()) return 0;
         return vStr(id, g_eeGeneral.switchConfig[i].name, LEN_SWITCH_NAME, out);
@@ -1173,6 +1224,15 @@ static uint8_t cfgSet(uint16_t id, uint8_t type, const uint8_t* data, uint8_t le
     case CFG_GEN_SILENT_BOOT:{ if (type != T_BOOL || len != 1) return NACK_BAD_TYPE; g_eeGeneral.dontPlayHello = data[0] ? 1 : 0; storageDirty(EE_GENERAL); return 0; }
     case CFG_GEN_AUDIO_MUTE: { if (type != T_BOOL || len != 1) return NACK_BAD_TYPE; g_eeGeneral.audioMuteEnable = data[0] ? 1 : 0; storageDirty(EE_GENERAL); return 0; }
     case CFG_GEN_RTC_WARN:   { if (type != T_BOOL || len != 1) return NACK_BAD_TYPE; g_eeGeneral.disableRtcWarning = data[0] ? 1 : 0; storageDirty(EE_GENERAL); return 0; }
+#if defined(RTCLOCK)
+    // R-RADIO-CLOCK: EdgeTX Radio Setup's Date/Time, for radios whose companion firmware has no menu. Same calls as
+    // the CLI's `set rtc` (cli.cpp): the RTC chip and the running g_rtcTime. Not a model setting: allowed while live.
+    case CFG_GEN_RTC_NOW:    { if (type != T_STR) return NACK_BAD_TYPE; ueclock::Fields f;
+      if (!ueclock::parse(data, len, f)) return len == ueclock::LEN ? NACK_OUT_OF_RANGE : NACK_BAD_LENGTH;
+      struct gtm t = {}; t.tm_year = f.year - TM_YEAR_BASE; t.tm_mon = f.mon - 1; t.tm_mday = f.day;
+      t.tm_hour = f.hour; t.tm_min = f.min; t.tm_sec = f.sec;
+      g_rtcTime = gmktime(&t); rtcSetTime(&t); return 0; }
+#endif
     case CFG_GEN_VOLUME:     { if (type != T_U16 || len != 2) return NACK_BAD_TYPE; uint16_t v=data[0]|(data[1]<<8); if (v > VOLUME_LEVEL_MAX) return NACK_OUT_OF_RANGE; g_eeGeneral.speakerVolume = (int8_t)((int)v - VOLUME_LEVEL_DEF); storageDirty(EE_GENERAL); return 0; }
     case CFG_GEN_PITCH:      { if (type != T_U16 || len != 2) return NACK_BAD_TYPE; uint16_t v=data[0]|(data[1]<<8); if (v > 20) return NACK_OUT_OF_RANGE; g_eeGeneral.speakerPitch = (uint8_t)v; storageDirty(EE_GENERAL); return 0; }
     case CFG_GEN_BEEP_VOL:   { if (type != T_I16 || len != 2) return NACK_BAD_TYPE; int16_t v=(int16_t)(data[0]|(data[1]<<8)); if (v < -2 || v > 2) return NACK_OUT_OF_RANGE; g_eeGeneral.beepVolume = (int8_t)v; storageDirty(EE_GENERAL); return 0; }
@@ -1193,6 +1253,7 @@ static uint8_t cfgSet(uint16_t id, uint8_t type, const uint8_t* data, uint8_t le
     case CFG_GEN_WARN_RSSI:  { if (type != T_BOOL || len != 1) return NACK_BAD_TYPE; g_eeGeneral.disableRssiPoweroffAlarm = data[0] ? 1 : 0; storageDirty(EE_GENERAL); return 0; }
     case CFG_GEN_ALARMS_FLASH:{ if (type != T_BOOL || len != 1) return NACK_BAD_TYPE; g_eeGeneral.alarmsFlash = data[0] ? 1 : 0; storageDirty(EE_GENERAL); return 0; }
     default:
+      if (uecfg::Area a = ueCfgArea(id)) return ueCfgAreaSet(a, id, type, data, len);   // R-COMPANION-GAPS (F)
       if (id >= CFG_SWNAME_BASE && id < CFG_SWNAME_BASE + MAX_SWITCHES) {   // Set 3b: switch custom name
         uint16_t i = id - CFG_SWNAME_BASE; if (i >= switchGetMaxSwitches()) return NACK_UNKNOWN_FIELD;
         uint8_t rc = setStrField(g_eeGeneral.switchConfig[i].name, LEN_SWITCH_NAME, type, data, len);
@@ -1229,14 +1290,7 @@ static uint8_t cfgSet(uint16_t id, uint8_t type, const uint8_t* data, uint8_t le
 // A page is a list of rows; each row is a FIELD (editable) or a LINK (opens a
 // target page). The radio emits only currently-visible rows (server-side
 // isVisible, mirroring EdgeTX colorlcd). buildRowDesc serializes one row;
-// pageRow(page, idx) yields the idx-th row with its visibility.
-struct RowDef {
-  uint16_t id; uint8_t kind; uint8_t type; uint8_t icon;
-  int32_t vmin, vmax, vstep;
-  const char* label; const char* unit;
-  const char* const* opts; uint8_t optCount;
-  uint16_t target; bool visible; uint8_t refDomain;
-};
+// pageRow(page, idx) yields the idx-th row with its visibility. (struct RowDef: ue_cfg_core.h)
 
 static const char* const OPTS_TRIMINC[]     = { "Expo","ExFine","Fine","Medium","Coarse" };
 static const char* const OPTS_DISPTRIM[]    = { "No","Change","Yes" };
@@ -1301,18 +1355,18 @@ static size_t buildRowDesc(uint16_t page, const RowDef& r, uint8_t* p) {
   return o;
 }
 
-static void mkField(RowDef& r, uint16_t id, uint8_t type, int32_t mn, int32_t mx,
+void mkField(RowDef& r, uint16_t id, uint8_t type, int32_t mn, int32_t mx,
                     int32_t st, const char* label, const char* unit,
                     const char* const* opts, uint8_t nopt, uint8_t icon) {
   r.id=id; r.kind=ROW_FIELD; r.type=type; r.icon=icon; r.vmin=mn; r.vmax=mx; r.vstep=st;
   r.label=label; r.unit=unit; r.opts=opts; r.optCount=nopt; r.target=0; r.visible=true; r.refDomain=0;
 }
-static void mkRef(RowDef& r, uint16_t id, uint8_t domain, int32_t mn, int32_t mx,
+void mkRef(RowDef& r, uint16_t id, uint8_t domain, int32_t mn, int32_t mx,
                   const char* label, uint8_t icon) {
   r.id=id; r.kind=ROW_FIELD; r.type=T_REF; r.icon=icon; r.vmin=mn; r.vmax=mx; r.vstep=1;
   r.label=label; r.unit=""; r.opts=nullptr; r.optCount=0; r.target=0; r.visible=true; r.refDomain=domain;
 }
-static void mkLink(RowDef& r, uint16_t id, uint16_t target, const char* label, uint8_t icon) {
+void mkLink(RowDef& r, uint16_t id, uint16_t target, const char* label, uint8_t icon) {
   r.id=id; r.kind=ROW_LINK; r.type=T_LINK; r.icon=icon; r.vmin=0; r.vmax=0; r.vstep=0;
   r.label=label; r.unit=""; r.opts=nullptr; r.optCount=0; r.target=target; r.visible=true; r.refDomain=0;
 }
@@ -1341,8 +1395,13 @@ static const char* numLabel(const char* prefix, uint16_t n, char* buf) {
   else buf[i++]=(char)('0'+n);
   buf[i]=0; return buf;
 }
+// R-COMPANION-GAPS (c): sensor i's own Unit / Precision rows, shown as EdgeTX's sensor menu shows them.
+static bool ueTeCoreVisible(uint16_t i, uint8_t sub) {
+  const TelemetrySensor& s = g_model.telemetrySensors[i];
+  return uesensors::visible(sub, uesensors::View{ s.type == TELEM_TYPE_CALCULATED, (uint8_t)s.formula, (uint8_t)s.unit });
+}
 // Build a detail-page field row for a per-item subsystem. Returns false past end.
-static bool itemDetailRow(uint16_t base, uint16_t page, uint16_t detailBase, uint16_t idx, RowDef& r) {
+static bool itemDetailRow(uint16_t base, uint16_t page, uint16_t detailBase, uint16_t idx, RowDef& r, char* buf = nullptr) {
   uint16_t i = (uint16_t)(page - detailBase);
   uint16_t b = (uint16_t)(base + i * ITEM_STRIDE);
   static const char* const OPTS_MULT_[]   = { "Add","Multiply","Replace" };
@@ -1478,9 +1537,10 @@ static bool itemDetailRow(uint16_t base, uint16_t page, uint16_t detailBase, uin
     default: return false; }
   if (base == CFG_TELEM_BASE) switch(idx){
     case 0: mkField(r,b|TE_LABEL,T_STR,0,TELEM_LABEL_LEN,1,"Label","",nullptr,0,IC_TELEM); return true;
-    case 1: mkField(r,b|TE_UNIT, T_U16,0,60,1,"Unit (raw)","",nullptr,0,IC_NONE); return true;
-    case 2: mkField(r,b|TE_PREC, T_ENUM,0,2,1,"Precision","",nullptr,0,IC_NONE); return true;
-    default: return false; }
+    // R-COMPANION-GAPS (c): Unit / Precision shown when EdgeTX's sensor menu shows them (uesensors::visible)
+    case 1: mkField(r,b|TE_UNIT, T_U16,0,60,1,"Unit (raw)","",nullptr,0,IC_NONE); r.visible=ueTeCoreVisible(i,TE_UNIT); return true;
+    case 2: mkField(r,b|TE_PREC, T_ENUM,0,2,1,"Precision","",nullptr,0,IC_NONE); r.visible=ueTeCoreVisible(i,TE_PREC); return true;
+    default: return UE_CFG_AREAS[uecfg::AREA_SENSORS].row(page, (uint16_t)(idx - 3), r, buf); }   // R-COMPANION-GAPS (c) tail (buf: pageRow's)
   return false;
 }
 
@@ -1519,6 +1579,7 @@ static bool inputRowAt(uint16_t idx, RowDef& r, char* buf) {
   return false;
 }
 
+static bool uePeerSensorOps();   // R-COMPANION-GAPS (c), below s_peerCaps
 // Fill r with the idx-th row of `page` (buf holds any generated label). Returns
 // false when idx is past the last row. Sets r.visible (server-side conditional).
 static bool pageRow(uint16_t page, uint16_t idx, RowDef& r, char* buf) {
@@ -1530,7 +1591,7 @@ static bool pageRow(uint16_t page, uint16_t idx, RowDef& r, char* buf) {
   if (page >= PAGE_SF_BASE    && page < PAGE_SF_BASE    + MAX_SPECIAL_FUNCTIONS)return itemDetailRow(CFG_SF_BASE,    page, PAGE_SF_BASE,    idx, r);
   if (page >= PAGE_GVAR_BASE  && page < PAGE_GVAR_BASE  + MAX_GVARS)            return itemDetailRow(CFG_GVAR_BASE,  page, PAGE_GVAR_BASE,  idx, r);
   if (page >= PAGE_FM_BASE    && page < PAGE_FM_BASE    + MAX_FLIGHT_MODES)     return itemDetailRow(CFG_FM_BASE,    page, PAGE_FM_BASE,    idx, r);
-  if (page >= PAGE_TELEM_BASE && page < PAGE_TELEM_BASE + MAX_TELEMETRY_SENSORS)return itemDetailRow(CFG_TELEM_BASE, page, PAGE_TELEM_BASE, idx, r);
+  if (page >= PAGE_TELEM_BASE && page < PAGE_TELEM_BASE + MAX_TELEMETRY_SENSORS)return itemDetailRow(CFG_TELEM_BASE, page, PAGE_TELEM_BASE, idx, r, buf);
 
   if (page >= PAGE_OUT_BASE && page < PAGE_OUT_BASE + OUT_CHANNELS) {
     uint8_t ch = (uint8_t)(page - PAGE_OUT_BASE);
@@ -1574,7 +1635,7 @@ static bool pageRow(uint16_t page, uint16_t idx, RowDef& r, char* buf) {
       case 1: mkField(r, b|MOD_CHANNELS, T_U16, 8,16,1, "RX channels", "", nullptr,0, IC_NONE); return true;
       case 2: mkField(r, b|MOD_CHSTART,  T_U16, 0,24,1, "First channel", "", nullptr,0, IC_NONE); return true;
       case 3: mkField(r, b|MOD_FAILSAFE, T_ENUM, 0,4,1, "Failsafe", "", OPTS_FAILSAFE,5, IC_NONE); return true;
-      default: return false;
+      default: return UE_CFG_AREAS[uecfg::AREA_MODULE].row(page, (uint16_t)(idx - 4), r, buf);   // R-COMPANION-GAPS (b) tail
     }
   }
   switch (page) {
@@ -1591,7 +1652,7 @@ static bool pageRow(uint16_t page, uint16_t idx, RowDef& r, char* buf) {
         case 8: mkLink(r, CFG_SECROW_BASE+SEC_RF_INT, PAGE_MOD_BASE+0, "Internal RF", IC_GENERAL); return true;
         case 9: mkLink(r, CFG_SECROW_BASE+SEC_RF_EXT, PAGE_MOD_BASE+1, "External RF", IC_GENERAL); return true;
         case 10: mkLink(r, CFG_SECROW_BASE+SEC_TRAINER, PAGE_MTRAINER, "Trainer", IC_GENERAL); return true;   // s31
-        default: return false;
+        default: return UE_CFG_AREAS[uecfg::AREA_CHECKLIST].row(page, (uint16_t)(idx - 11), r, buf);   // R-COMPANION-GAPS (a) tail
       }
     case PAGE_OUTPUTS:
       if (idx >= OUT_CHANNELS) return false;
@@ -1705,7 +1766,12 @@ static bool pageRow(uint16_t page, uint16_t idx, RowDef& r, char* buf) {
         case 22: mkField(r, CFG_GEN_HAPTIC_MODE,T_ENUM, 0,3,1,  "Haptic",         "",  OPTS_BEEPMODE,4,  IC_NONE);   return true;
         case 23: mkField(r, CFG_GEN_HAPTIC_STR, T_I16, -2,2,1,  "Haptic strength","",  nullptr,0,        IC_NONE);   return true;
         case 24: mkField(r, CFG_GEN_HAPTIC_LEN, T_I16, -2,2,1,  "Haptic length",  "",  nullptr,0,        IC_NONE);   return true;
-        default: return false;
+#if defined(RTCLOCK)
+        case 25: mkField(r, CFG_GEN_RTC_NOW,    T_STR,  0,ueclock::LEN,1,"Date & time","",  nullptr,0,    IC_NONE);   return true;   // R-RADIO-CLOCK
+        default: return UE_CFG_AREAS[uecfg::AREA_RADIO].row(page, (uint16_t)(idx - 26), r, buf);   // R-COMPANION-GAPS (d) tail
+#else
+        default: return UE_CFG_AREAS[uecfg::AREA_RADIO].row(page, (uint16_t)(idx - 25), r, buf);   // R-COMPANION-GAPS (d) tail
+#endif
       }
     // Hardware / connectivity / warnings — Set 3.
     case PAGE_RADIO_HW:
@@ -1717,11 +1783,11 @@ static bool pageRow(uint16_t page, uint16_t idx, RowDef& r, char* buf) {
         case 4: mkField(r, CFG_GEN_WARN_MEM,    T_BOOL, 0,1,1,  "Disable memory warn","",nullptr,0,      IC_NONE); return true;
         case 5: mkField(r, CFG_GEN_WARN_ALARM,  T_BOOL, 0,1,1,  "Disable alarm warn","", nullptr,0,      IC_NONE); return true;
         case 6: mkField(r, CFG_GEN_WARN_RSSI,   T_BOOL, 0,1,1,  "Disable RSSI-off warn","",nullptr,0,    IC_NONE); return true;
-        default: return false;
+        default: return UE_CFG_AREAS[uecfg::AREA_RADIO].row(page, (uint16_t)(idx - 7), r, buf);   // R-COMPANION-GAPS (d) tail
       }
     // Switch naming (Set 3b): one editable 3-char name row per physical switch (label = default name).
     case PAGE_RADIO_SWITCHES:
-      if (idx >= switchGetMaxSwitches()) return false;
+      if (idx >= switchGetMaxSwitches()) return false;   // no area tail here: a 1.8.1 app draws every row as a name box (plan §8)
       mkField(r, (uint16_t)(CFG_SWNAME_BASE + idx), T_STR, 0, LEN_SWITCH_NAME, 1,
               switchGetDefaultName(idx), "", nullptr, 0, IC_NONE);
       return true;
@@ -1744,6 +1810,10 @@ static bool pageRow(uint16_t page, uint16_t idx, RowDef& r, char* buf) {
     // ---- per-item list pages (docs/11): one LINK row per item ----
     // Inputs/Mixes are channel/input-grouped EdgeTX-style (docs/14): interleaved
     // HEADER + LINE rows, used items only.
+    // R-COMPANION-GAPS (F): pages owned whole by one area (empty until its batch; not in MSG_GET_PAGES)
+    case PAGE_FAILSAFE:      return UE_CFG_AREAS[uecfg::AREA_FAILSAFE].row(page, idx, r, buf);   // (a)
+    case PAGE_RADIO_ANALOGS: return UE_CFG_AREAS[uecfg::AREA_HW].row(page, idx, r, buf);         // (e)
+    case PAGE_RADIO_PORTS:   return UE_CFG_AREAS[uecfg::AREA_PORTS].row(page, idx, r, buf);      // (f)
     case PAGE_INPUTS: return inputRowAt(idx, r, buf);
     case PAGE_MIXES:  return mixRowAt(idx, r, buf);
     case PAGE_CURVES: if (idx>=MAX_CURVES) return false;
@@ -1757,7 +1827,9 @@ static bool pageRow(uint16_t page, uint16_t idx, RowDef& r, char* buf) {
     case PAGE_FMODES: if (idx>=MAX_FLIGHT_MODES) return false;
       mkLink(r,(uint16_t)(CFG_FM_BASE+idx*ITEM_STRIDE+SUB_SUMMARY),(uint16_t)(PAGE_FM_BASE+idx),numLabel("FM",idx+1,buf),IC_FLIGHTMODES); return true;
     case PAGE_TELEM: if (idx>=MAX_TELEMETRY_SENSORS) return false;
-      mkLink(r,(uint16_t)(CFG_TELEM_BASE+idx*ITEM_STRIDE+SUB_SUMMARY),(uint16_t)(PAGE_TELEM_BASE+idx),numLabel("Sensor",idx+1,buf),IC_TELEM); return true;
+      mkLink(r,(uint16_t)(CFG_TELEM_BASE+idx*ITEM_STRIDE+SUB_SUMMARY),(uint16_t)(PAGE_TELEM_BASE+idx),numLabel("Sensor",idx+1,buf),IC_TELEM);
+      r.visible = g_model.telemetrySensors[idx].isAvailable() || !uePeerSensorOps();   // R-COMPANION-GAPS (c): EdgeTX lists used slots
+      return true;
     default: return false;
   }
 }
@@ -1766,7 +1838,12 @@ static bool pageRow(uint16_t page, uint16_t idx, RowDef& r, char* buf) {
 // re-describes the page. Timer mode toggles its detail rows + summary.
 static bool writeIsStructural(uint16_t id) {
   if (id >= CFG_TMR_BASE && id < CFG_TMRROW_BASE) return (uint8_t)(id & 0x0F) == TMR_MODE;
+  // R-COMPANION-GAPS (F): the module type and protocol decide which RF rows exist (batch b describes them per type)
+  // R-COMPANION-GAPS (a): the failsafe mode shows / hides the "Failsafe values" link (Custom)
+  if (id >= CFG_MOD_BASE && id < CFG_MOD_BASE + (NUM_MODULES << 4)) return (uint8_t)(id & 0x0F) == MOD_TYPE || (uint8_t)(id & 0x0F) == MOD_PROTO || (uint8_t)(id & 0x0F) == MOD_FAILSAFE || (uint8_t)(id & 0x0F) == MOD_SUBTYPE || (uint8_t)(id & 0x0F) == MOD_POWER;
   if (id == CFG_MTRN_MODE) return true;   // s31: Slave/Jack shows the PPM rows
+  // R-COMPANION-GAPS (c): a sensor's type, formula and unit decide its rows (uesensors::visible / param)
+  if (id >= CFG_TELEM_BASE && id < CFG_TELEM_BASE + MAX_TELEMETRY_SENSORS*ITEM_STRIDE) { uint8_t ts = subOf(id,CFG_TELEM_BASE); return ts == TE_TYPE || ts == TE_FORMULA || ts == TE_UNIT; }
   if (id == CFG_THR_WARNING || id == CFG_PRE_THRCUST || id == CFG_PRE_SETALL || id == CFG_PRE_POTMODE) return true;
   if (id == CFG_VAR_SOURCE) return true;   // s36: vario range rows appear with a source   // s32/s33: rows/values change
   // SF: changing the function changes which parameter rows exist -> re-describe the page.
@@ -1779,6 +1856,10 @@ static bool writeIsStructural(uint16_t id) {
 // s53 (ADR-0058): 2 KB, not 256 B. The companion only runs once per perMain (50 ms), so the ring is what the phone may
 // send per tick: a 1.5 KB model-push window + 512 B for every other frame. Was one 112-B chunk per tick (12 KB = 5.6 s).
 static const uint16_t RX_RING = 2048;
+// R2 (LIFECYCLE-REVIEW-2026-12-10): at most this many bytes leave a receive buffer per companion tick, whatever the
+// peer sends; the rest waits for the next tick (10 ms later) and a flooding peer costs a bounded slice of each pass.
+static const uint16_t UE_RX_BUDGET = RX_RING;
+static uint32_t s_rxBudgetHits = 0;   // ticks that ended a drain on the budget (Diag)
 static volatile uint8_t  s_rx[RX_RING];
 static volatile uint16_t s_rxHead = 0;   // written by ISR (producer)
 static volatile uint16_t s_rxTail = 0;   // read by main (consumer)
@@ -1807,6 +1888,8 @@ static const uint32_t UE_LOCAL_CAPS = CAP_STRUCTURED | CAP_AUDIO | CAP_TELEM_TYP
                                      | CAP_FAST_STICKS     // s65
                                      | CAP_TRIMS           // s68
                                      | CAP_ALERTS          // ue3x-alerts
+                                     | CAP_SENSOR_OPS      // R-COMPANION-GAPS (c)
+                                     | CAP_RADIO_PAGES     // R-COMPANION-GAPS (e): PAGE_RADIO_ANALOGS (ue_cfg_hw.cpp); (f) PORTS
 #if defined(UE_AUXLINK)
                                      | CAP_AUX_WINDOW      // s52: the AUX link's 2 KB RX buffer takes a 1.5 KB push window
 #endif
@@ -1889,6 +1972,7 @@ static void ueCalTick() {   // called every 10ms while the companion link is act
 static uint32_t s_peerCaps = 0;                            // what the attached app advertised
 static uint8_t  s_peerProto = 0;                           // app's PROTO_VERSION
 static inline bool peerHasTypedTelem() { return (s_peerCaps & CAP_TELEM_TYPED) != 0; }
+static bool uePeerSensorOps() { return (s_peerCaps & CAP_SENSOR_OPS) != 0; }   // R-COMPANION-GAPS (c): PAGE_TELEM lists used slots only
 // Map an EdgeTX telemetry unit to a V2 ValueKind (docs/protocol §5). Everything that isn't a known
 // compound/text/datetime/cells unit is a plain scalar (VK_I32) formatted by the app from unit+prec.
 static inline uint8_t ueValueKind(uint8_t unit) {
@@ -1918,7 +2002,7 @@ static const uint16_t BULK_BYTES_PER_TICK = 512;     // pacing cap (2 chunks/tic
 static void emitMsg(uint8_t type, const uint8_t* payload, uint16_t len);   // fwd decl (defined below)
 
 static void ueStartModelPull(uint8_t which) {
-  UE_CRUMB(40);   // about to touch SD (f_open) from the companion/timer-task context
+  UE_CRUMB(40);   // about to touch SD (f_open) from the companion tick (menus task)
   if (s_bulkActive) { f_close(&s_bulkFile); s_bulkActive = false; }   // supersede any in-flight xfer
   char path[64];
   const char* fn;
@@ -1952,7 +2036,7 @@ static void ueStartModelPull(uint8_t which) {
     emitMsg(MSG_BULK_ABORT, ab, sizeof(ab));
     return;
   }
-  UE_CRUMB(41);   // f_open OK — SD read succeeded from timer-task context
+  UE_CRUMB(41);   // f_open OK — SD read succeeded from the companion tick (menus task)
   s_bulkTotal  = (uint32_t)f_size(&s_bulkFile);
   s_bulkOffset = 0; s_bulkEnd = s_bulkTotal; s_bulkCrc = 0xFFFF; s_bulkKind = kind; s_bulkXferId++;
   s_bulkActive = true;
@@ -2003,7 +2087,7 @@ static void ueStartFilePull(const char* path, const char* name, uint8_t kind, bo
 
 // USB-interrupt context: keep it tiny — enqueue to our ring, and while we are NOT yet the
 // owner of the link, also pass the bytes through to the stock consumer so plain Serial
-// (CLI etc.) keeps working until a host explicitly opts in with a HELLO.
+// (CLI etc.) keeps working until the first CRC-valid companion frame arrives (onFrame: takeover).
 extern "C" void ultraedgeCompanionRxCb(uint8_t* buf, uint32_t len)
 {
   // Pass-through to the previously-installed consumer until we've taken over.
@@ -2103,6 +2187,12 @@ static void ueModelPushDataAck(uint16_t xfer, uint32_t written) {
 }
 // ADR-0027: a restore's success ACK carries the final filename the radio chose, so the app can reconcile
 // when the requested slot was taken and a fresh one was used: {u16 xfer, u8 status, u8 nameLen, name}.
+// R-COMPANION-GAPS Q1: a committed save of the active model, with flags (PUSH_ACK_*) after a 0 name length. An app
+// that predates it reads a plain success (name length 0 = no name).
+static void ueModelPushAckFlags(uint16_t xfer, uint8_t flags) {
+  uint8_t p[5] = { (uint8_t)(xfer & 0xFF), (uint8_t)(xfer >> 8), 0, 0, flags };
+  emitMsg(MSG_MODEL_PUSH_ACK, p, sizeof(p));
+}
 static void ueModelPushAckNamed(uint16_t xfer, uint8_t status, const char* fn) {
   uint8_t p[4 + LEN_MODEL_FILENAME + 1];
   p[0] = (uint8_t)(xfer & 0xFF); p[1] = (uint8_t)(xfer >> 8); p[2] = status;
@@ -2262,6 +2352,7 @@ static_assert(uetrims::OP_RESET == TRIM_RESET && uetrims::OP_TRIMS_TO_SUBTRIMS =
               uetrims::OP_TRIM_TO_SUBTRIM == TRIM_TO_SUBTRIM && uetrims::OP_STICK_TO_SUBTRIM == STICK_TO_SUBTRIM, "s68 ops");
 static_assert(uetrims::R_BAD_LENGTH == NACK_BAD_LENGTH && uetrims::R_OUT_OF_RANGE == NACK_OUT_OF_RANGE &&
               uetrims::R_NOT_ATTACHED == NACK_NOT_ATTACHED && uetrims::R_PUSH_STATE == NACK_PUSH_STATE, "s68 NACKs");
+static ue3xsec::LiveRfKeep<ModelData> s_rfKeep;   // R-COMPANION-GAPS Q1 (ue3x_sec.h)
 static void ueC2Keep() {      // inside the reload hold
   s_c2Live.take(Ue3xFmViews().p());   // ue3x-arena
 }
@@ -2497,8 +2588,11 @@ static void ueModelPushEnd(const Message& m) {
   // The live flight state (timers, telemetry, logical switches, special functions) is kept the same way (below).
   // Option b: all of it with the mixer held (ueReloadHoldBegin/End above).
   UeFlightKeep* fk = ueFlightKeepAlloc();
+  // R-COMPANION-GAPS Q1 (owner 2026-12-08): asked once, before the hold (which may stop the pulses for 200 ms)
+  const bool rfLive = ueModelMayBeLive();
   ueReloadHoldBegin(s_pushTotal);
   ueC2Keep();
+  s_rfKeep.take(g_model, rfLive);   // the radio's RF modules and failsafe, kept if the model may be live
   ueFlightKeepTake(fk);
   // ue3x-sec (S-09): the loader's answer decides. A file it cannot read, one that needs more model memory than the
   // radio has ("model too large"), one it stopped reading before the end, or one with nothing in it that it knows, [ue3x-sec]
@@ -2514,16 +2608,23 @@ static void ueModelPushEnd(const Message& m) {
     }   // ue3x-sec
   }   // ue3x-sec
   ueC2Restore();
+  bool rfKept = false;
+  if (pushBad) s_rfKeep.disarm();   // the previous model is back: its RF is the radio's own already
+  else if ((rfKept = s_rfKeep.putBack(g_model))) storageDirty(EE_MODEL);   // the card gets the kept values too
   ueFlightKeepPut(fk);
   postModelLoad(false);              // releases the hold before its slow, non-model part (ueReloadHoldEnd)
   ueReloadHoldEnd();                 // backstop: never leave the mixer held
+#if !defined(STORAGE_MODELSLIST)
+  refreshCurrentModelHeader();       // R-MODELSYNC: the radio's own Model Select shows the pushed name at once (B&W)
+#endif
   free(fk);
   ueKeepFlightState = false; ueReloadModelScripts = true;   // every other load (select, new, boot) resets as EdgeTX does
   if (pushBad) {                     // ue3x-sec (S-09): refused; the model before the push is the model again
     ueModelPushAck(xfer, NACK_PUSH_CRC);   // ue3x-sec
   } else {   // ue3x-sec
     if (hadLive) { f_unlink(bakPath); f_rename(prvPath, bakPath); }   // ue3x-sec: now the previous model is the backup
-    ueModelPushAck(xfer, 0);           // committed   // ue3x-sec
+    if (rfKept) ueModelPushAckFlags(xfer, PUSH_ACK_KEPT_RF);   // committed, RF and failsafe kept (Q1)
+    else ueModelPushAck(xfer, 0);      // committed   // ue3x-sec
   }   // ue3x-sec
   ueHoldLogWrite();
 }
@@ -2733,8 +2834,24 @@ static bool ueReadModelName(const Message& m, char* buf, uint8_t cap) {
 static bool     s_inited   = false;
 static bool     s_cbSet    = false;
 static uint8_t  s_seq      = 0;
-static uint32_t s_nowMs    = 0;       // coarse ms from per10ms ticks
+static uint32_t s_nowMs    = 0;       // the link layer's clock: time_get_ms() at the start of each tick (R1/F5: it no
+                                      // longer counts ticks, so its timers run, and expire, while no tick runs)
+static uelife::Life s_life;             // R1: the link layer's lifecycle (ueLifeTick, at the end of this file)
 static uint16_t s_keysAccepted = 0;   // observable: KEYs accepted while ATTACHED
+// R-COMPANION-GAPS (f): what the cut-the-link rule (ue_ports.h, ue_cfg_ports.cpp) needs to know about the link right now:
+// does the companion hold the USB serial receive path, and is it talking over a serial port in UltraEdge mode (not the bay)?
+void ueLinkSerial(bool& usbSerialUp, bool& viaAuxSerial)
+{
+  usbSerialUp = s_cbSet;
+#if defined(UE_AUXLINK)
+  viaAuxSerial = s_via == UE_VIA_AUX;
+  #if defined(UE_BAYLINK)
+  if (s_route == UE_ROUTE_BAY) viaAuxSerial = false;
+  #endif
+#else
+  viaAuxSerial = false;
+#endif
+}
 
 // ---- Subscription table (class-2 streams; docs/08) -------------------------
 // A stream is emitted only while subscribed, at its requested rate. Cleared on
@@ -2747,28 +2864,15 @@ static Sub s_subTelemRaw = { false, 0, 0 };   // raw SPort/CRSF passthrough for 
 static Sub s_subSources  = { false, 0, 0 };   // live input sources: sticks/pots/switches (docs/37)
 static Sub s_subModState = { false, 0, 0 };   // s45 (ADR-0048): bind/range state while an RF page is open
 
-// ---- B4b: UX handoff (single-owner UX-plane SF) ----------------------------
-// The app asserts ownership of UX-plane SF output while attached (MSG_UX_OWNER present=1). When set,
-// the mixer-task SF evaluator (functions.cpp, guarded by USB_COMPANION) QUEUES the UX-plane action
-// here instead of actuating locally; this tick (main context) drains the queue and sends MSG_SF_FIRED
-// so the phone renders it — control-plane SF (channel override, GVAR, trims, failsafe…) is untouched.
-// Auto-clears if the companion link drops, so a yanked cable can never leave the radio muted.
+// ---- B4b: UX handoff (single-owner UX plane) --------------------------------
+// The app asserts ownership of the UX plane while attached (MSG_UX_OWNER present=1). The radio's sounds then reach
+// the phone through the unified audio tap below (P2: ultraedgeQueueAudio*), not through a per-SF queue: the 2.x
+// MSG_SF_FIRED producer in functions.cpp has no 3.x caller, so its queue and drain were removed (R6,
+// LIFECYCLE-REVIEW-2026-12-10). MSG_SF_FIRED (0x16) stays reserved in protocol.h; the app still parses it.
+// Control-plane SF (channel override, GVAR, trims, failsafe…) is untouched. Auto-clears if the companion link
+// drops, so a yanked cable can never leave the radio muted.
 static volatile bool s_uxOwner = false;
-struct SfEvt { uint8_t idx; uint8_t func; int32_t val; uint8_t nl; char name[16]; };
-static SfEvt s_sfQ[8];
-static volatile uint8_t s_sfHead = 0;   // producer: mixer task
-static volatile uint8_t s_sfTail = 0;   // consumer: companion tick
 extern "C" bool ultraedgeUxOwnerPresent() { return s_uxOwner && s_companionActive; }
-extern "C" void ultraedgeQueueSfFired(uint8_t idx, uint8_t func, int32_t val, const char* name) {
-  if (!s_uxOwner || !s_companionActive) return;
-  uint8_t nh = (uint8_t)((s_sfHead + 1) & 7);
-  if (nh == s_sfTail) return;                 // queue full — drop (loss-tolerant)
-  SfEvt& e = s_sfQ[s_sfHead];
-  e.idx = idx; e.func = func; e.val = val;
-  uint8_t k = 0; if (name) { while (name[k] && k < 15) { e.name[k] = name[k]; k++; } }
-  e.name[k] = 0; e.nl = k;
-  s_sfHead = nh;
-}
 
 // ---- P2: unified audio (docs/ARCH §4) --------------------------------------
 // EdgeTX funnels EVERY sound through AudioQueue::playFile (WAVs: system prompts, number call-outs,
@@ -2843,13 +2947,12 @@ static volatile bool s_telemQueueWant = false;  // desired state, set from the c
 static uint8_t telemProto() {
   return (isModuleCrossfire(EXTERNAL_MODULE) || isModuleCrossfire(INTERNAL_MODULE)) ? 2 : 1;
 }
-// CRITICAL (ADR-0020): registerTelemetryQueue/deregisterTelemetryQueue mutate a std::list that the
-// telemetry RX path (crossfire/frsky -> pushTelemetryDataToQueues) iterates WITHOUT a lock. The
-// companion tick runs in the 10ms timer-service task, so mutating the list there races that iteration
-// and corrupts it — fatal on colorlcd (TX16S), where a Lua telemetry widget keeps the list live
-// (QX7/Pocket get away with it only because nothing else registers a queue). So the tick NEVER touches
-// the list: it only records intent here, and ueCompanionMainSync() (below) performs the actual
-// register/deregister from the MAIN task — the same context Lua widgets use.
+// ADR-0020: registerTelemetryQueue/deregisterTelemetryQueue change the telemetry queue list, which the telemetry
+// RX path (the "Telem" software timer: pushTelemetryDataToQueues, timer-service task) walks under
+// telemetryQueueMutex. History: the companion tick once ran in that timer task and changed the list mid-walk, which
+// powered off colorlcd radios (TX16S). The tick now runs in the menus task (main.cpp systemMain), but still only
+// records intent here; ueCompanionMainSync() (below, also the menus task) does the register/deregister, the same
+// context Lua widgets use.
 static void telemQueueSet(bool on) { s_telemQueueWant = on; }
 extern "C" void ueCompanionMainSync() {   // called from perMain() — MAIN task
   if (s_telemQueueWant && !s_telemQueueReg) {
@@ -3147,6 +3250,7 @@ static uint8_t doListOp(uint16_t base, uint16_t index, uint8_t op, uint16_t arg)
       }
       return NACK_BAD_TYPE;
     }
+    case CFG_TELEM_BASE: return ueSensorsListOp(index, op, arg);   // R-COMPANION-GAPS (c), ue_cfg_sensors.cpp
     default: return NACK_UNKNOWN_FIELD;
   }
 }
@@ -3195,12 +3299,11 @@ static inline bool ueDrainMore() { return s_tickFrames < ue3xsec::MAX_FRAMES_PER
 static void onFrame(const Message& m, void*)
 {
   UE_CRUMB(30); UE_CRUMB_MSG(m.type);   // dispatching a decoded frame (msg type recorded)
-  // ANY frame that reaches here passed HDLC framing + CRC16 + proto-version — i.e. it is a
-  // genuine companion frame (stock CLI / telemetry chatter never decodes as one). So a
-  // decoded frame is proof a companion is talking: take over the Serial RX and keep it taken
-  // over. Latching on every valid frame (not just HELLO) means a transient reset can't leave
-  // us permanently silent — the next heartbeat re-arms emission. (docs/29 negotiation intent
-  // preserved: takeover still only happens once real companion traffic appears.)
+  // TAKEOVER: ANY frame that reaches here passed HDLC framing + CRC16 + proto-version — a genuine companion frame
+  // (stock CLI / telemetry chatter never decodes as one). The first such frame, of any type (not only HELLO), takes
+  // over the Serial RX and keeps it: latching on every valid frame means a transient reset can't leave us
+  // permanently silent — the next heartbeat re-arms emission. Before ATTACHED, frames outside the pre-HELLO list
+  // still get NACK_NOT_ATTACHED below (ue3x-sec S-08).
   s_companionActive = true;
 
   // Feed link state first (handshake/heartbeat tracking + re-attach on resumed traffic).
@@ -3372,8 +3475,8 @@ static void onFrame(const Message& m, void*)
     }
   }
   else if (m.type == MSG_UX_OWNER) {
-    // B4b: the app claims/relinquishes UX-plane SF ownership. present=1 → radio mutes UX-plane SF and
-    // routes them to the phone via MSG_SF_FIRED; present=0 → radio owns UX as normal. (docs/37)
+    // B4b: the app claims/relinquishes the UX plane. present=1 → the radio's sounds go to the phone through the
+    // audio tap (MSG_AUDIO, P2) instead of its speaker; present=0 → radio owns UX as normal. (docs/37)
     if (m.len >= 1) { s_uxOwner = (m.payload[0] != 0); uint8_t a[1] = { m.seq }; emitMsg(MSG_ACK, a, 1); }
   }
   else if (m.type == MSG_TELEM_PUSH) {
@@ -3505,7 +3608,7 @@ static void onFrame(const Message& m, void*)
     // factory unique ID (the app hashes it into a per-radio id; it never leaves the phone raw). The SF list is
     // EdgeTX's own YAML name table filtered by isAssignableFunctionAvailable(), so the app's picker matches the
     // radio's menu exactly (HAPTIC/LUA/RGB_LED/... are build options) with no #if drift on the phone.
-    static uint8_t rp[2 + 12 + 1 + 40 * 24 + 1 + 6 * 33];
+    static uint8_t rp[2 + 12 + 1 + 40 * 24 + 1 + 7 * 33];
     size_t o = 0;
     rp[o++] = 2;    // ver (2 = + firmware identity tail, s38)
     rp[o++] = 12;   // uidLen
@@ -3527,11 +3630,22 @@ static void onFrame(const Message& m, void*)
     {
       static const char* const fwInfo[] = {
         "ultraedge-" FLAVOUR, UE_FW_VERSION UE_STAMP_VARIANT, UE_GIT, UE_BUILD_DATE " " UE_BUILD_TIME, VERSION, GIT_STR };
-      rp[o++] = (uint8_t)(sizeof(fwInfo) / sizeof(fwInfo[0]));
+      // 7th (R4, LIFECYCLE-REVIEW-2026-12-10): the last watchdog reset, for the app's Diag: "" when this boot follows
+      // none, else "reset <stage number> <stage name> x<resets in boot>". Apps before 1.8.2 read the first six only.
+      char resetInfo[33] = "";
+#if defined(UE_HAS_CORE_LIFECYCLE)
+      uint8_t rs = ueLastResetStage();
+      if (rs != lifecycle::STAGE_NONE)
+        snprintf(resetInfo, sizeof(resetInfo), "reset %u %s x%u", (unsigned)rs, lifecycle::stageName(rs),
+                 (unsigned)ueBootResetCount());
+#endif
+      rp[o++] = (uint8_t)(sizeof(fwInfo) / sizeof(fwInfo[0]) + 1);
       for (const char* f : fwInfo) {
         size_t fl = strlen(f); if (fl > 32) fl = 32;
         rp[o++] = (uint8_t)fl; memcpy(rp + o, f, fl); o += fl;
       }
+      size_t rl = strlen(resetInfo);
+      rp[o++] = (uint8_t)rl; memcpy(rp + o, resetInfo, rl); o += rl;
     }
     emitMsg(MSG_RADIO_INFO, rp, (uint16_t)o);
   }
@@ -3807,6 +3921,25 @@ static void ueAlertsTick() {   // ue3x-alerts
   s_alertsSentValid = true; s_alertsSentSeq = t.seq; s_alertsSentMs = s_nowMs;   // ue3x-alerts
 }   // ue3x-alerts
 
+// R1/F6 (LIFECYCLE-REVIEW-2026-12-10): everything a companion session holds, cleared the same way whichever way the
+// session ends (USB unplug, AUX/USB switch, route change, the link layer stopping). Every stream subscription goes:
+// before R1 a link loss kept Channels/Home/Telem subscribed, so a later session streamed them unasked.
+static void ueSessionClear()
+{
+  s_companionActive = false;
+  s_inited = false;
+  s_descActive = false; s_descLen = 0;   // abandon any in-flight describe job
+  s_subChannels.active = false; s_subHome.active = false; s_subTelem.active = false;
+  s_subTelemRaw.active = false; telemQueueSet(false);   // releases the telemetry-queue registration (main sync)
+  s_subSources.active = false; s_subModState.active = false;
+  if (s_pushActive) ueModelPushDiscard();   // temp file dropped; the live model is untouched (atomic push)
+  if (s_bulkActive) { f_close(&s_bulkFile); s_bulkActive = false; }   // ue3x-sec (S-20): no file left open
+  ueCalAbort();                             // ue3x-sec (S-06)
+  s_uxOwner = false;                        // B4b: the radio owns its sounds again
+  ueStopAppModActions();                    // s44 (HF-2): no range check (reduced power) or bind left running
+  s_link.onTransportDown();
+}
+
 #if defined(UE_AUXLINK)
 // s52: release whatever the companion was doing on its transport — the same steps as a USB unplug below, without
 // touching the USB RX callback (the caller decides that). The app re-identifies on the next HELLO (R-IDFIRST).
@@ -3817,17 +3950,7 @@ static uint32_t s_viaNotAttachedMs = 0;     // how long the holder has been acti
 static void onSniff(const Message&, void*) { s_sniffWants = true; }
 static void ueLinkRelease()
 {
-  s_companionActive = false;
-  s_inited = false;
-  s_descActive = false; s_descLen = 0;
-  s_subTelemRaw.active = false; telemQueueSet(false);
-  s_subSources.active = false; s_subModState.active = false;
-  if (s_pushActive) ueModelPushDiscard();      // temp file dropped; the live model is untouched (atomic push)
-  if (s_bulkActive) { f_close(&s_bulkFile); s_bulkActive = false; }   // ue3x-sec (S-20): no file left open by a pull nobody reads
-  ueCalAbort();                                // ue3x-sec (S-06)
-  s_uxOwner = false; s_sfHead = s_sfTail = 0;
-  ueStopAppModActions();
-  s_link.onTransportDown();
+  ueSessionClear();
   s_auxTxHead = s_auxTxTail = 0;
   s_rxTail = s_rxHead;                        // stale USB bytes belong to the old session
   s_sniffDec.reset(); s_sniffDec.setCallback(onSniff, nullptr); s_sniffWants = false;
@@ -3853,12 +3976,14 @@ static void ueAuxDrainRx(bool usbUp)
 #else
     const uint16_t GUARD = 2048;
 #endif
-    while (guard++ < GUARD && ueDrainMore() && s_auxDrv->getByte(s_auxCtx, &b) > 0) {   // ue3x-sec (S-19): the rest waits in the driver's buffer
+    while (ueDrainMore() && s_auxDrv->getByte(s_auxCtx, &b) > 0) {   // ue3x-sec (S-19): the rest waits in the driver's buffer
       s_auxRxBytes++;
       if (s_via == UE_VIA_AUX) { s_dec.feed(&b, 1); holderRx = true; } else s_sniffDec.feed(&b, 1);
+      if (++guard >= GUARD) { s_rxBudgetHits++; break; }   // R2: bounded per tick (a flooding module waits its turn)
     }
   }
-  while (s_rxTail != s_rxHead && ueDrainMore()) {   // ue3x-sec (S-19): the rest waits in the ring
+  for (uint16_t budget = UE_RX_BUDGET; s_rxTail != s_rxHead && ueDrainMore(); ) {   // ue3x-sec (S-19): the rest waits
+    if (!budget--) { s_rxBudgetHits++; break; }   // R2: bounded per tick
     b = s_rx[s_rxTail];
     s_rxTail = (uint16_t)((s_rxTail + 1) % RX_RING);
     if (s_via == UE_VIA_USB && usbUp) { s_dec.feed(&b, 1); holderRx = true; } else s_sniffDec.feed(&b, 1);
@@ -4111,6 +4236,8 @@ static volatile bool s_hdRun = false;
 static uehd_ep_t     s_hdEp;
 static uehd_parser_t s_hdPar;
 static uint8_t  s_hdCyc[160];        // this cycle's reply bytes (a reply is at most 117)
+static const uint16_t HD_DRAIN_MAX = 640;   // R2: bytes read per cycle at most (a full Horus 512-byte ring + margin)
+static uint32_t s_hdRxFlood = 0;            // R2: cycles that hit HD_DRAIN_MAX (a flooding peer; BAYHD.TXT)
 static uint16_t s_hdCycN = 0;
 // TX DMA source (the S.Port USART's DMA1 stream), kept until sent. s74 (radio day P-B1, Pocket "Bay: no C3 answer"):
 // __DMA puts it in main SRAM. Plain .bss is CCM on an STM32F407 (Pocket, Zorro); DMA1 can't read CCM, so not one
@@ -4149,13 +4276,22 @@ static int hdGetByte(void*, uint8_t* b)
 static void hdClearRx(void*) { s_hdRxT = s_hdRxH; }
 static const etx_serial_driver_t* ueBayLinkDrv() { return &s_hdDrv; }
 static void ueHdPump();
+// R2 (LIFECYCLE-REVIEW-2026-12-10), priority decision: the uehd task stays at MENUS_TASK_PRIO + 1, below the timer
+// service, audio and mixer tasks. UE-HD is half-duplex with reply windows of a few ms (s_hdTimeoutMs): below the
+// menus task, a slow UI pass (SD, describe, Lua) would stall the bus for tens of ms and count every cycle as a miss.
+// What makes the priority safe is the bound, not the level: one cycle is at most HD_DRAIN_MAX reads from the FIFO,
+// one parse of at most 160 bytes and one encode of at most 128, and then the task always sleeps 1 ms. Estimate on
+// an STM32F205 at 120 MHz (getByte ~0.2 us, parse/encode ~1 us per byte, not measured on hardware): under a flood
+// at most ~0.5 ms of work per 1.5 ms cycle, typically ~0.1 ms, so the menus task keeps at least two thirds of the
+// CPU in the worst case. Stopped (ueHdStop: route change, ueStop, armed), the task only sleeps 10 ms at a time.
 static void ueHdTask()
 {
   for (;;) {
     mutex_lock(&s_hdMtx);
-    if (s_hdRun) ueHdPump();
+    bool run = s_hdRun;
+    if (run) ueHdPump();
     mutex_unlock(&s_hdMtx);
-    sleep_ms(1);
+    sleep_ms(run ? 1 : 10);
   }
 }
 // Main task: after the S.Port port is open (ueBayClaim).
@@ -4220,9 +4356,14 @@ static void ueHdPump()   // uehd task, s_hdMtx held
 {
   uint32_t now = time_get_ms();
   uint8_t b;
-  while (s_bayDrv->getByte(s_bayCtx, &b) > 0) {
+  // R2 (LIFECYCLE-REVIEW-2026-12-10): bounded. A reply is at most 117 bytes and the S.Port FIFO holds 128 (Taranis) or
+  // 512 (Horus DMA ring), so HD_DRAIN_MAX reads everything a well-behaved C3 sends in one cycle; a flooding or
+  // wrong-baud peer can't keep this loop (menus+1 priority) running: the excess is counted and left for the next
+  // cycle, which clears the receive buffer before it sends anyway.
+  for (uint16_t g = 0; s_bayDrv->getByte(s_bayCtx, &b) > 0; ) {
     s_hdRxBytes++;
     if (s_hdCycN < sizeof(s_hdCyc)) s_hdCyc[s_hdCycN++] = b;
+    if (++g >= HD_DRAIN_MAX) { s_hdRxFlood++; break; }
   }
   if (s_hdWait) {
     if (s_hdCycN && uehd_parse_burst(&s_hdPar, s_hdCyc, s_hdCycN)) {
@@ -4314,13 +4455,14 @@ static void ueBayHdTrace()
 {
   if ((uint32_t)(s_nowMs - s_hdTraceMs) < 5000) return;
   s_hdTraceMs = s_nowMs;
-  char line[200];
+  char line[256];   // every field at its widest is about 220 characters
   int n = snprintf(line, sizeof(line),
-                   "BAYHD v2 t=%lu up=%d ver=%s baud=%lu tx=%lu rxb=%lu ok=%lu miss=%lu downs=%lu crc=%lu run=%d frame=%08lx dma=%d dir=%d\n",
+                   "BAYHD v2 t=%lu up=%d ver=%s baud=%lu tx=%lu rxb=%lu ok=%lu miss=%lu downs=%lu crc=%lu run=%d frame=%08lx dma=%d dir=%d flood=%lu\n",
                    (unsigned long)s_nowMs, s_hdUp ? 1 : 0, s_hdBadVer ? "bad" : "ok", (unsigned long)s_hdBaud,
                    (unsigned long)s_hdTxFrames, (unsigned long)s_hdRxBytes, (unsigned long)s_hdCycles,
                    (unsigned long)s_hdMisses, (unsigned long)s_hdDowns, (unsigned long)s_hdPar.crcErr, s_hdRun ? 1 : 0,
-                   (unsigned long)(uintptr_t)s_hdFrame, ueHdFrameDma(), (int)s_hdDirAfterSend);
+                   (unsigned long)(uintptr_t)s_hdFrame, ueHdFrameDma(), (int)s_hdDirAfterSend,
+                   (unsigned long)s_hdRxFlood);
   FIL f; UINT w = 0;
   if (n <= 0 || f_open(&f, "/UE/BAYHD.TXT", FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) return;
   f_write(&f, line, (UINT)(n < (int)sizeof(line) ? n : (int)sizeof(line) - 1), &w);
@@ -4669,9 +4811,14 @@ extern "C" bool ueBayModelSwitchOk(uint8_t idx)
   getModelPath(path, fn);
   bool external = true;
   if (!ueBayModelAsk(path, &external)) return true;
-  while (readKeys()) sleep_ms(20);                      // the ENTER that picked the model
+  // R5 (LIFECYCLE-REVIEW-2026-12-10): bounded like the colour dialog. No answer in UE_BAY_ASK_MS cancels (the current
+  // model and the bay link stay as they are). The menus task waits here; the mixer, pulses and watchdog don't. 10 s is
+  // half the core's menus-liveness limit (R4: 20 s while the RF is off), and the loop reports each pass as a beat.
+  const uint32_t UE_BAY_ASK_MS = 10000;
+  const uint32_t askStart = time_get_ms();
+  for (uint8_t g = 0; readKeys() && g < 50; ++g) sleep_ms(20);   // the ENTER that picked the model (at most 1 s)
   bool ok = false;
-  for (;;) {
+  while ((uint32_t)(time_get_ms() - askStart) < UE_BAY_ASK_MS) {
     lcdClear();
     lcdDrawText(0, 0, "MODEL SWITCH", INVERS);
     lcdDrawText(0, 2 * FH, external ? "Model uses external" : "Model uses internal");
@@ -4681,6 +4828,9 @@ extern "C" bool ueBayModelSwitchOk(uint8_t idx)
     lcdDrawText(0, 7 * FH, "EXIT to cancel");
     lcdRefresh();
     sleep_ms(20);
+#if defined(UE_HAS_CORE_LIFECYCLE)
+    lifecycleMenusBeat();   // R4: this is the menus task going round, waiting on the pilot
+#endif
     uint32_t k = readKeys();
     if (k == (1 << KEY_ENTER)) { ok = true; break; }
     if (k == (1 << KEY_EXIT)) break;
@@ -4726,9 +4876,12 @@ extern "C" void ueFastSticksTick()
   for (size_t i = 0; i < n; ++i) UE_PUTC(f[i]);
 }
 
-// Called from per10ms() (main context, ~100 Hz).
+// Called from systemMain() (main.cpp), the MENUS task, once per elapsed 10 ms tick (at most 4 per pass), only while
+// the link layer is RUNNING (ueLifeRunning, R1). Never from per10ms or an ISR (ADR-0020).
 extern "C" void ultraedgeCompanionTick()
 {
+  s_nowMs = time_get_ms();   // R1/F5: real time, before anything below reads it
+  if (!s_life.running()) return;   // R1: no link-layer work outside RUNNING (also the main.cpp trailing pass after a stop)
 #if defined(UE_AUXLINK)
   ueAux1ApplyTick();   // s59: before the transport check, so turning the port off still completes
   if (!ueAuxLinkTransport()) return;
@@ -4741,18 +4894,7 @@ extern "C" void ultraedgeCompanionTick()
       s_prevRxCb = nullptr;
       s_cbSet = false;
     }
-    s_companionActive = false;
-    // Reset so a fresh connection re-negotiates.
-    s_inited = false;
-    s_descActive = false; s_descLen = 0;   // abandon any in-flight describe job
-    s_subTelemRaw.active = false; telemQueueSet(false);   // release the telemetry-queue registration
-    s_subSources.active = false; s_subModState.active = false;
-    if (s_pushActive) ueModelPushDiscard();   // Phase 3: abandon any in-flight model push, keep original
-    if (s_bulkActive) { f_close(&s_bulkFile); s_bulkActive = false; }   // ue3x-sec (S-20)
-    ueCalAbort();                             // ue3x-sec (S-06)
-    s_uxOwner = false; s_sfHead = s_sfTail = 0;   // B4b: relinquish UX ownership on link down (radio resumes UX)
-    ueStopAppModActions();                       // s44 (HF-2): no range check (reduced power) or bind left running
-    s_link.onTransportDown();
+    ueSessionClear();   // a fresh connection re-negotiates; every subscription, push and pull ends
     return;
   }
 #endif
@@ -4783,14 +4925,14 @@ extern "C" void ultraedgeCompanionTick()
 #endif
   UE_CRUMB(12);   // serial RX callback captured + swapped
 
-  s_nowMs += 10;
   s_tickFrames = 0; s_tickSdDone = false;   // ue3x-sec (S-19): at most MAX_FRAMES_PER_TICK frames and one card request per tick
 
 #if defined(UE_AUXLINK)
   ueAuxDrainRx(getSelectedUsbMode() == USB_SERIAL_MODE && usbStarted());
 #else
   // Drain the ISR ring into the decoder.
-  while (s_rxTail != s_rxHead && ueDrainMore()) {   // ue3x-sec (S-19): the rest waits in the ring
+  for (uint16_t budget = UE_RX_BUDGET; s_rxTail != s_rxHead && ueDrainMore(); ) {   // ue3x-sec (S-19): the rest waits
+    if (!budget--) { s_rxBudgetHits++; break; }   // R2: bounded per tick
     uint8_t b = s_rx[s_rxTail];
     s_rxTail = (uint16_t)((s_rxTail + 1) % RX_RING);
     s_dec.feed(&b, 1);
@@ -4806,13 +4948,12 @@ extern "C" void ultraedgeCompanionTick()
   if (s_uxOwner && !s_link.companionInputAllowed()) s_uxOwner = false;   // ue3x-sec
   uePushIdleTick();   // ue3x-sec (S-20)
 
-  // NEGOTIATION GATE (docs/29): stay completely silent on TX until a host has opted in with
-  // a HELLO (which onFrame() detects and sets s_companionActive). Before that, plain Serial
-  // is untouched in BOTH directions — RX forwards to the stock consumer (above), and we emit
-  // nothing. The moment onFrame() sees the HELLO it flips active and also emits HELLO_ACK,
-  // so the host still gets its immediate reply.
+  // NEGOTIATION GATE (docs/29): stay completely silent on TX until a host has sent its first CRC-valid companion
+  // frame (onFrame() sets s_companionActive on ANY such frame, not only a HELLO). Before that, plain Serial is
+  // untouched in BOTH directions: RX forwards to the stock consumer (above) and we emit nothing. A HELLO also gets
+  // its HELLO_ACK straight from onFrame(), so the host has its reply at once.
   if (!s_companionActive) return;
-  UE_CRUMB(20);   // HELLO seen: companion ACTIVE (host opted in)
+  UE_CRUMB(20);   // first companion frame seen: companion ACTIVE (host opted in)
 
   ueCalTick();   // Set 4: drive EdgeTX calibration + stream live analog while a cal session is active
   ueModelChangeTick();   // s50 (ADR-0053): MSG_MODEL_CHANGED when the active model changes, whoever changed it
@@ -5029,18 +5170,6 @@ extern "C" void ultraedgeCompanionTick()
     }
   }
 
-  // B4b (docs/37): drain UX-plane SF events the mixer task queued while the app owns UX. Emit each as
-  // MSG_SF_FIRED {u8 sf_index, u8 func, i32 value, u8 nameLen, name} for the phone to render.
-  while (s_sfTail != s_sfHead) {
-    SfEvt& e = s_sfQ[s_sfTail];
-    uint8_t p[7 + 16]; size_t o = 0;
-    p[o++] = e.idx; p[o++] = e.func;
-    p[o++] = e.val & 0xFF; p[o++] = (e.val>>8)&0xFF; p[o++] = (e.val>>16)&0xFF; p[o++] = (e.val>>24)&0xFF;
-    p[o++] = e.nl; for (uint8_t k = 0; k < e.nl; ++k) p[o++] = (uint8_t)e.name[k];
-    emitMsg(MSG_SF_FIRED, p, (uint16_t)o);
-    s_sfTail = (uint8_t)((s_sfTail + 1) & 7);
-  }
-
   // s42 (owner bug 2026-10-24): EdgeTX stops background music by simply not mixing it once the SF switch is off —
   // there is no stopPlay() for the tap to forward, so the phone's looping player never stopped. Derive the edges
   // here (main context) and send them as AUDIO_STOP_ID with the reserved background ids.
@@ -5100,7 +5229,7 @@ extern "C" void ultraedgeCompanionTick()
   // V2 BULK (docs/protocol §8-9): stream the model-pull in small SD reads, paced by the class-2
   // budget so it can't starve telemetry, and bounded per tick so one SD read never stalls the tick.
   if (s_bulkActive) {
-    UE_CRUMB(42);   // per-tick SD f_read from timer-task context (bulk streaming)
+    UE_CRUMB(42);   // per-tick SD f_read from the companion tick (menus task, bulk streaming)
     uint16_t bulkSent = 0;
     while (s_bulkActive && bulkSent < BULK_BYTES_PER_TICK) {
       // s27: size the chunk so its frame fits BOTH the class-2 budget and the free USB TX room even if every byte
@@ -5145,4 +5274,88 @@ extern "C" void ultraedgeCompanionTick()
   }
 }
 
+// ---- R1: the link layer's lifecycle (LIFECYCLE-REVIEW-2026-12-10) ----------------------------------------------
+// OFF -> WAIT_BOOT -> STARTING -> RUNNING -> STOPPING -> OFF (ue_life.h, host-tested). Menus task only. The radio boots
+// to a flyable state with the link layer OFF; the first systemMain pass (edgeTxInit done, mixer running, watchdog armed)
+// marks it booted, and after SETTLE_MS the layer opens its ports with an empty receive buffer. The companion tick runs
+// only while RUNNING (main.cpp). USB storage mode stops the layer and it starts again afterwards; edgeTxClose stops it.
+static void ueLifeOpen()
+{
+#if defined(UE_AUXLINK)
+  serialUltraEdgeOpen();   // the AUX port(s) whose saved mode is UltraEdge, closed since boot (serial.cpp)
+  if (s_serDrv && s_serDrv->clearRxBuffer) s_serDrv->clearRxBuffer(s_serCtx);   // a module's boot output isn't ours
+#endif
+  // USB: the CDC port is EdgeTX's (handleUsbConnection); the tick installs its receive wrapper once RUNNING.
+  s_rxTail = s_rxHead;
+  TRACE("UE life: link layer running");
+}
+static void ueLifeClose()
+{
+  if (s_cbSet) {   // plain Serial gets its stock consumer back (docs/29 release path)
+    usbSerialSetReceiveDataCb(nullptr, s_prevRxCb);
+    s_prevRxCb = nullptr;
+    s_cbSet = false;
+  }
+#if defined(UE_AUXLINK)
+  ueLinkRelease();          // the session: subscriptions, push (temp file), pull (file), calibration, UX owner, bind/range
+  s_via = UE_VIA_USB;
+#if defined(UE_BAYLINK)
+  ueBayRelease();           // uehd stopped (no port polling), module port deinit, bay power off
+#endif
+  serialUltraEdgeClose();   // AUX port(s) in UltraEdge mode: driver deinit, port power off
+  s_auxCtx = nullptr; s_auxDrv = nullptr;
+#else
+  ueSessionClear();
+#endif
+  TRACE("UE life: link layer stopped");
+}
+// main.cpp systemMain(), every pass, before the companion gate. Cheap when nothing changes.
+extern "C" void ueLifeTick()
+{
+  s_life.booted = true;   // the first pass: edgeTxInit returned, the mixer runs, the watchdog is armed
+  switch (s_life.step(time_get_ms(), usbPluggedInStorageMode())) {
+    case uelife::OPEN:  ueLifeOpen(); break;
+    case uelife::CLOSE: ueLifeClose(); break;
+    default: break;
+  }
+}
+extern "C" bool ueLifeRunning() { return s_life.running(); }
+// R4 (core lifecycle.cpp): called once, early in a safe-mode boot (three watchdog resets in boot in a row), before the
+// serial ports open. The link layer stays OFF for this boot: no port in UltraEdge mode opens, no bay claim, no
+// companion tick, USB included. The next power-on starts normally. Overrides the core's weak no-op.
+void ueSafeModeBoot()
+{
+  s_life.safe = true;
+  TRACE("UE life: safe mode, link layer off for this boot");
+}
+// edgetx.cpp edgeTxClose() (power-off, USB storage): stop now; the tick restarts it after USB storage ends.
+void ueStop()
+{
+  if (s_life.stop() == uelife::CLOSE) ueLifeClose();
+}
+
 #endif // USB_COMPANION
+
+// ---- Native tests only (radio/src/tests/ue3x_companion.cpp): the real handlers behind a few entry points. -----------
+// SIMU is defined for the simulator / native test build only; nothing here reaches a firmware image.
+#if defined(SIMU)
+size_t ueTestCfgGet(uint16_t id, uint8_t* out) { return cfgGet(id, out); }
+uint8_t ueTestCfgSet(uint16_t id, uint8_t type, const uint8_t* d, uint8_t len) { return cfgSet(id, type, d, len); }
+bool ueTestPageRow(uint16_t page, uint16_t idx, RowDef& r, char* buf) { return pageRow(page, idx, r, buf); }
+bool ueTestWriteIsStructural(uint16_t id) { return writeIsStructural(id); }
+void ueTestFrame(const Message& m) { onFrame(m, nullptr); }   // as if the frame had just been decoded from the link
+void ueTestSetUsbSerialUp(bool up) { s_cbSet = up; }   // (f): as if the companion held the USB serial receive path
+// R1/R2 (LIFECYCLE-REVIEW-2026-12-10): the link layer's lifecycle and drain counters, for the e2e scenarios
+uint8_t ueTestLifeState() { return (uint8_t)s_life.st; }
+bool ueTestCompanionActive() { return s_companionActive; }
+uint32_t ueTestRxBudgetHits() { return s_rxBudgetHits; }
+#if defined(UE_AUXLINK)
+uint32_t ueTestAuxRxBytes() { return s_auxRxBytes; }
+#endif
+void ueTestSetAreaHooks(uint8_t area, const UeCfgAreaHooks* h)
+{
+  static UeCfgAreaHooks saved[uecfg::AREA_RESERVED]; static bool kept = false;
+  if (!kept) { memcpy(saved, UE_CFG_AREAS, sizeof(saved)); kept = true; }
+  if (area > 0 && area < uecfg::AREA_RESERVED) UE_CFG_AREAS[area] = h ? *h : saved[area];
+}
+#endif

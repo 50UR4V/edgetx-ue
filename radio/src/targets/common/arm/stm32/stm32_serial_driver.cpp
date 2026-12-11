@@ -20,6 +20,8 @@
  */
 
 #include "stm32_serial_driver.h"
+#include "stm32_dma.h"
+#include "stm32_dma_ring.h"
 #include <string.h>
 
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
@@ -38,6 +40,9 @@ struct stm32_send_buffer {
 struct stm32_serial_state {
   const stm32_serial_port* sp;
   stm32_buffer_state rx_buf;
+  stm32_dma_ring_track rx_track;  // RX DMA lap detection (stm32_dma_ring.h)
+  volatile uint32_t rx_errors;    // USART RX error events
+  volatile uint32_t rx_drops;     // bytes dropped on a full RX FIFO
   union {
     stm32_buffer_state tx_fifo;
     stm32_send_buffer  tx_buf;
@@ -128,6 +133,10 @@ static uint8_t _on_send_single_buffer(uint8_t* data)
 static inline void _usart_isr_handler(_STM32_USART n)
 {
   auto st = &(_serial_states[n]);
+
+  // A late interrupt after de-init (state already freed): nothing to serve.
+  // De-init disables the line first; this keeps a pending one harmless.
+  if (!st->sp) return;
 
   // This tricks is necessary for now to allow
   // callbacks to use the serial context while
@@ -252,10 +261,53 @@ static void _on_rx_fifo(uint8_t data)
   stm32_buffer_state* buf_st = (stm32_buffer_state*)&st->rx_buf;
 
   auto buf_len = st->sp->rx_buffer.length;
-  if (_fifo_full(buf_st, buf_len)) return;
+  if (_fifo_full(buf_st, buf_len)) {
+    st->rx_drops = st->rx_drops + 1;
+    return;
+  }
 
   auto buf = st->sp->rx_buffer.buffer;
   _fifo_push(data, buf_st, buf_len, buf);
+}
+
+static void _on_rx_error()
+{
+  auto st = _isr_state;
+  st->rx_errors = st->rx_errors + 1;
+}
+
+// RX DMA write index, with lap detection: flags read and cleared, index read,
+// flags cleared again (see stm32_dma_ring.h). A lap drops the unread data.
+static uint32_t _rx_dma_widx(stm32_serial_state* st)
+{
+  auto sp = st->sp;
+  auto usart = sp->usart;
+  auto dma = usart->rxDMA;
+  auto stream = usart->rxDMA_Stream;
+  auto buf_len = sp->rx_buffer.length;
+
+  bool tc = stm32_dma_check_tc_flag(dma, stream);
+  bool ht = stm32_dma_check_ht_flag(dma, stream);
+  uint32_t widx = (buf_len - _dma_get_data_length(dma, stream)) & (buf_len - 1);
+  (void)stm32_dma_check_tc_flag(dma, stream);
+  (void)stm32_dma_check_ht_flag(dma, stream);
+
+  if (stm32_usart_rx_errors_pending(usart)) st->rx_errors = st->rx_errors + 1;
+
+  if (stm32_dma_ring_lapped(&st->rx_track, widx, st->rx_buf.ridx, buf_len, tc, ht)) {
+    st->rx_buf.ridx = widx;
+  }
+  return widx;
+}
+
+static void _rx_dma_restart_tracking(stm32_serial_state* st)
+{
+  auto usart = st->sp->usart;
+  auto dma = usart->rxDMA;
+  auto stream = usart->rxDMA_Stream;
+  (void)stm32_dma_check_tc_flag(dma, stream);
+  (void)stm32_dma_check_ht_flag(dma, stream);
+  st->rx_track.last_widx = st->rx_buf.ridx;
 }
 
 static void* stm32_serial_init(void* hw_def, const etx_serial_init* params)
@@ -270,6 +322,9 @@ static void* stm32_serial_init(void* hw_def, const etx_serial_init* params)
   // Set serial port instance *before* in case an interrupt is triggered
   // before this method returns.
   st->sp = sp;
+  st->rx_errors = 0;
+  st->rx_drops = 0;
+  st->rx_track.overruns = 0;
 
   if (!stm32_usart_init(usart, params)) {
     st->sp = nullptr;
@@ -304,8 +359,11 @@ static void* stm32_serial_init(void* hw_def, const etx_serial_init* params)
       auto dma = usart->rxDMA;
       auto stream = usart->rxDMA_Stream;
       _dma_clear(&st->rx_buf, buf_len, dma, stream);
+      stm32_dma_ring_reset(&st->rx_track, st->rx_buf.ridx);
+      _rx_dma_restart_tracking(st);
     } else {
       st->callbacks.on_receive = _on_rx_fifo;
+      st->callbacks.on_error = _on_rx_error;
     }
   }
 
@@ -329,7 +387,7 @@ static void stm32_serial_send_byte(void* ctx, uint8_t c)
   // only enables the corresponding IRQ
 
   auto st = (stm32_serial_state*)ctx;
-  if (!st) return;
+  if (!st || !st->sp) return;
 
   auto sp = st->sp;
   auto buf_len = sp->tx_buffer.length;
@@ -368,7 +426,7 @@ extern uint32_t _e_dram;
 static void stm32_serial_send_buffer(void* ctx, const uint8_t* data, uint32_t size)
 {
   auto st = (stm32_serial_state*)ctx;
-  if (!st) return;
+  if (!st || !st->sp) return;
 
   // try TX DMA first
   auto sp = st->sp;
@@ -397,7 +455,7 @@ static void stm32_serial_send_buffer(void* ctx, const uint8_t* data, uint32_t si
 static bool stm32_serial_tx_completed(void* ctx)
 {
   auto st = (stm32_serial_state*)ctx;
-  if (!st) return 1;
+  if (!st || !st->sp) return 1;
 
   return stm32_usart_tx_completed(st->sp->usart);
 }
@@ -405,7 +463,7 @@ static bool stm32_serial_tx_completed(void* ctx)
 static void stm32_wait_tx_completed(void* ctx)
 {
   auto st = (stm32_serial_state*)ctx;
-  if (!st) return;
+  if (!st || !st->sp) return;
 
   while(!stm32_usart_tx_completed(st->sp->usart));
 }
@@ -413,7 +471,7 @@ static void stm32_wait_tx_completed(void* ctx)
 static void stm32_enable_rx(void* ctx)
 {
   auto st = (stm32_serial_state*)ctx;
-  if (!st) return;
+  if (!st || !st->sp) return;
 
   stm32_usart_enable_rx(st->sp->usart);
 }
@@ -421,7 +479,7 @@ static void stm32_enable_rx(void* ctx)
 static int stm32_serial_get_byte(void* ctx, uint8_t* data)
 {
   auto st = (stm32_serial_state*)ctx;
-  if (!st) return -1;
+  if (!st || !st->sp) return -1;
 
   auto sp = st->sp;
   const auto& rx_buf = sp->rx_buffer;
@@ -434,9 +492,7 @@ static int stm32_serial_get_byte(void* ctx, uint8_t* data)
   uint32_t widx;
   auto usart = sp->usart;
   if (LL_USART_IsEnabledDMAReq_RX(usart->USARTx)) {
-    auto dma = usart->rxDMA;
-    auto stream = usart->rxDMA_Stream;
-    widx = buf_len - _dma_get_data_length(dma, stream);
+    widx = _rx_dma_widx(st);
   } else {
     widx = buf_st.widx;
   }
@@ -453,7 +509,7 @@ static int stm32_serial_get_byte(void* ctx, uint8_t* data)
 static int stm32_serial_get_last_byte(void* ctx, uint32_t idx, uint8_t* data)
 {
   auto st = (stm32_serial_state*)ctx;
-  if (!st) return -1;
+  if (!st || !st->sp) return -1;
 
   auto sp = st->sp;
   const auto& rx_buf = sp->rx_buffer;
@@ -466,9 +522,7 @@ static int stm32_serial_get_last_byte(void* ctx, uint32_t idx, uint8_t* data)
   uint32_t widx;
   auto usart = sp->usart;
   if (LL_USART_IsEnabledDMAReq_RX(usart->USARTx)) {
-    auto dma = usart->rxDMA;
-    auto stream = usart->rxDMA_Stream;
-    widx = buf_len - _dma_get_data_length(dma, stream);
+    widx = _rx_dma_widx(st);
   } else {
     widx = buf_st.widx;
   }
@@ -485,7 +539,7 @@ static int stm32_serial_get_last_byte(void* ctx, uint32_t idx, uint8_t* data)
 static int stm32_serial_get_buffered_bytes(void* ctx)
 {
   auto st = (stm32_serial_state*)ctx;
-  if (!st) return -1;
+  if (!st || !st->sp) return -1;
 
   auto sp = st->sp;
   const auto& rx_buf = sp->rx_buffer;
@@ -497,9 +551,7 @@ static int stm32_serial_get_buffered_bytes(void* ctx)
   const auto& buf_st = st->rx_buf;
 
   if (LL_USART_IsEnabledDMAReq_RX(usart->USARTx)) {
-    auto dma = usart->rxDMA;
-    auto stream = usart->rxDMA_Stream;
-    widx = buf_len - _dma_get_data_length(dma, stream);
+    widx = _rx_dma_widx(st);
   } else {
     widx = buf_st.widx;
   }
@@ -518,7 +570,7 @@ static inline void _copy_buffer_chunk(const stm32_serial_buffer& rx_buf,
 static int stm32_serial_copy_rx_buffer(void* ctx, uint8_t* buf, uint32_t len)
 {
   auto st = (stm32_serial_state*)ctx;
-  if (!st) return -1;
+  if (!st || !st->sp) return -1;
 
   auto sp = st->sp;
   const auto& rx_buf = sp->rx_buffer;
@@ -530,9 +582,7 @@ static int stm32_serial_copy_rx_buffer(void* ctx, uint8_t* buf, uint32_t len)
   auto& buf_st = st->rx_buf;
 
   if (LL_USART_IsEnabledDMAReq_RX(usart->USARTx)) {
-    auto dma = usart->rxDMA;
-    auto stream = usart->rxDMA_Stream;
-    widx = buf_len - _dma_get_data_length(dma, stream);
+    widx = _rx_dma_widx(st);
   } else {
     widx = buf_st.widx;
   }
@@ -561,7 +611,7 @@ static int stm32_serial_copy_rx_buffer(void* ctx, uint8_t* buf, uint32_t len)
 static void stm32_serial_clear_rx_buffer(void* ctx)
 {
   auto st = (stm32_serial_state*)ctx;
-  if (!st) return;
+  if (!st || !st->sp) return;
 
   auto sp = st->sp;
   auto buf_st = &st->rx_buf;
@@ -571,6 +621,7 @@ static void stm32_serial_clear_rx_buffer(void* ctx)
     auto dma = usart->rxDMA;
     auto stream = usart->rxDMA_Stream;
     _dma_clear(buf_st, buf_len, dma, stream);
+    _rx_dma_restart_tracking(st);
   } else {
     _fifo_clear(buf_st);
   }
@@ -579,7 +630,7 @@ static void stm32_serial_clear_rx_buffer(void* ctx)
 static uint32_t stm32_serial_get_baudrate(void* ctx)
 {
   auto st = (stm32_serial_state*)ctx;
-  if (!st) return 0;
+  if (!st || !st->sp) return 0;
 
   auto sp = st->sp;
   auto usart = sp->usart;
@@ -589,7 +640,7 @@ static uint32_t stm32_serial_get_baudrate(void* ctx)
 static void stm32_serial_set_baudrate(void* ctx, uint32_t baudrate)
 {
   auto st = (stm32_serial_state*)ctx;
-  if (!st) return;
+  if (!st || !st->sp) return;
   
   auto sp = st->sp;
   auto usart = sp->usart;
@@ -599,7 +650,7 @@ static void stm32_serial_set_baudrate(void* ctx, uint32_t baudrate)
 static void stm32_serial_hw_option(void* ctx, uint32_t option)
 {
   auto st = (stm32_serial_state*)ctx;
-  if (!st) return;
+  if (!st || !st->sp) return;
 
   auto sp = st->sp;
   auto usart = sp->usart;
@@ -609,13 +660,26 @@ static void stm32_serial_hw_option(void* ctx, uint32_t option)
 static void stm32_serial_set_idle_cb(void* ctx, void (*on_idle)(void*), void* param)
 {
   auto st = (stm32_serial_state*)ctx;
-  if (!st) return;
+  if (!st || !st->sp) return;
 
   st->callbacks.on_idle = on_idle;
   st->callbacks.on_idle_ctx = param;
 
   uint32_t enabled = (on_idle != nullptr);
   stm32_usart_set_idle_irq(st->sp->usart, enabled);
+}
+
+static void stm32_serial_get_rx_stats(void* ctx, etx_serial_rx_stats* stats)
+{
+  if (!stats) return;
+  auto st = (stm32_serial_state*)ctx;
+  if (!st || !st->sp) {
+    *stats = {};
+    return;
+  }
+  stats->errors = st->rx_errors;
+  stats->drops = st->rx_drops;
+  stats->overruns = st->rx_track.overruns;
 }
 
 const etx_serial_driver_t STM32SerialDriver = {
@@ -638,4 +702,5 @@ const etx_serial_driver_t STM32SerialDriver = {
   .setReceiveCb = nullptr, // TODO
   .setIdleCb = stm32_serial_set_idle_cb,
   .setBaudrateCb = nullptr,
+  .getRxStats = stm32_serial_get_rx_stats,
 };

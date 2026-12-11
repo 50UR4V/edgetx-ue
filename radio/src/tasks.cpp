@@ -19,6 +19,7 @@
  * GNU General Public License for more details.
  */
 
+#include "lifecycle.h"
 #include "debug.h"
 #include "edgetx.h"
 #include "os/sleep.h"
@@ -70,6 +71,10 @@ static void menusTask()
 
   mixerTaskInit();
 
+  // boot is over: the mixer feeds the watchdog from here, while this task
+  // keeps going round its loop (lifecycle.h)
+  lifecycleRun();
+
 #if defined(SIMU)
   simuInitDone = true;
 #endif
@@ -81,6 +86,7 @@ static void menusTask()
 
 #if defined(PWR_BUTTON_PRESS)
   while (task_running()) {
+    lifecycleMenusBeat();
     uint32_t pwr_check = pwrCheck();
     if (pwr_check == e_power_off) {
       break;
@@ -90,6 +96,7 @@ static void menusTask()
     }
 #else
   while (pwrCheck() != e_power_off) {
+    lifecycleMenusBeat();
 #endif
     time_point_t next_tick = time_point_now();
 #if defined(SIMU)
@@ -118,6 +125,9 @@ static void menusTask()
     sleep_until(&next_tick, MENU_TASK_PERIOD);
     resetForcePowerOffRequest();
   }
+
+  // the loop ended on purpose: the beats stop, the mixer keeps feeding
+  lifecycleShutdown();
 
 #if defined(PCBX9E)
   toplcdOff();

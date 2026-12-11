@@ -128,6 +128,13 @@ void boardInit()
 {
   LL_APB2_GRP1_EnableClock(LL_APB2_GRP1_PERIPH_SYSCFG);
 
+#if defined(UE_AUXMOD_BT_EN_GPIO)
+  // UltraEdge R-AUXMOD-ALL: hold the factory Bluetooth module off (EN high = off, as bluetoothDisable) before anything
+  // opens AUX1, so it doesn't drive the USART3 RX the ESP32-C3 now uses.
+  gpio_init(UE_AUXMOD_BT_EN_GPIO, GPIO_OUT, GPIO_PIN_SPEED_LOW);
+  gpio_set(UE_AUXMOD_BT_EN_GPIO);
+#endif
+
 #if (defined(RADIO_V14) || defined(RADIO_V14LCD)) && defined(AUDIO_MUTE_GPIO)
   // Amp SD is pulled low (amp on) until driven: mute before anything can pop
   gpio_init(AUDIO_MUTE_GPIO, GPIO_OUT, GPIO_PIN_SPEED_LOW);

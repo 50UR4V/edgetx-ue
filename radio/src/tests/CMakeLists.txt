@@ -43,6 +43,9 @@ add_executable(gtests-radio EXCLUDE_FROM_ALL
 target_compile_options(gtests-radio PRIVATE ${SIMU_SRC_OPTIONS})
 
 target_link_libraries(gtests-radio gtests-radio-lib)
+if(USB_COMPANION)   # UltraEdge: the overlay's codec (the firmware links it as ultraedge_protocol), for ue3x_companion.cpp
+  target_sources(gtests-radio PRIVATE ${RADIO_SRC_DIR}/thirdparty/ultraedge/protocol.cpp)
+endif()
 message(STATUS "Added optional gtests target")
 
 # End-to-end runtime tests: the whole firmware booted in the simulator library,
@@ -52,6 +55,9 @@ file(GLOB E2E_SRC_FILES ${RADIO_SRC_DIR}/tests/e2e/*.cpp
 add_executable(e2e-radio EXCLUDE_FROM_ALL ${E2E_SRC_FILES} ${SIMU_SRC})
 target_compile_options(e2e-radio PRIVATE ${SIMU_SRC_OPTIONS})
 target_include_directories(e2e-radio PRIVATE ${RADIO_SRC_DIR}/targets/simu)
+if(USB_COMPANION)   # UltraEdge: the overlay's codec, as for gtests-radio (scenarios_uelink.cpp, R1/R2)
+  target_sources(e2e-radio PRIVATE ${RADIO_SRC_DIR}/thirdparty/ultraedge/protocol.cpp)
+endif()
 # Leave out what nothing reaches, as the firmware link does: a GUI=NO build
 # still compiles helper files with functions that only a GUI would call.
 if(APPLE)

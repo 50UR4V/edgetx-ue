@@ -84,6 +84,14 @@ static void storageEraseAll()
   forceSave();
 }
 
+#if !defined(STORAGE_MODELSLIST)
+void refreshCurrentModelHeader()
+{
+  if (g_eeGeneral.currModel < MAX_MODELS)
+    memcpy(&modelHeaders[g_eeGeneral.currModel], &g_model.header, sizeof(ModelHeader));
+}
+#endif
+
 void storageCheck(bool immediately)
 {
   // Don't write anything to SD card if in EM
@@ -140,6 +148,10 @@ void storageCheck(bool immediately)
       const char * error = writeModel();
 #if defined(STORAGE_MODELSLIST)
       modelCellManager.updateCurrentModelCell();
+#else
+      // as the colour radios above: the model list follows the model in use, whoever changed its name
+      // (the menu did this itself; a rename from Lua or the companion link did not)
+      refreshCurrentModelHeader();
 #endif
       if (error) {
         TRACE("writeModel error=%s", error);
@@ -237,6 +249,7 @@ void storageReadAll()
       // STORAGE WARNING alert or calibration screen.
       simuCreateDefaultSettings = false;
       storageFormat();
+      { extern void simuAfterDefaultSettings(); simuAfterDefaultSettings(); }   // tests: start from other defaults
       g_eeGeneral.chkSum = evalChkSum();
       forceSave();
     } else

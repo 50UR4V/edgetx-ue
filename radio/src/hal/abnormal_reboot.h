@@ -56,6 +56,12 @@ void abnormalRebootSetChecksHold(bool held);
 // it once per boot. Only meaningful after an unexpected restart.
 bool abnormalRebootTakeChecksHold();
 
+// The lifecycle record (lifecycle_record.h): one word kept where a watchdog
+// reset does not erase it, written at each boot step and on entering the main
+// loop and shutdown. Reads 0 (no record) where there is nowhere to keep it.
+uint32_t abnormalRebootReadStage();
+void abnormalRebootWriteStage(uint32_t record);
+
 #define UNEXPECTED_SHUTDOWN() \
   (abnormalRebootGetCause() == ARC_Watchdog)
 

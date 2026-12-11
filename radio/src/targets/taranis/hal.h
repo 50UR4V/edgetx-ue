@@ -387,8 +387,24 @@
   #define EXTMODULE_TIMER_FREQ                  (PERI2_FREQUENCY * TIMER_MULT_APB2)
 #endif
 
+// UltraEdge R-AUXMOD-ALL (ADR-0063 amendment 2026-12-10): radios whose Bluetooth module is fitted at the factory keep
+// it on USART3. An AUXMOD image (no BLUETOOTH) holds its enable pin high (off, as bluetoothDisable) from boardInit, so it
+// doesn't talk over the ESP32-C3. The QX7 mod removes the optional module, so its image drives nothing here.
+#if defined(UE_AUXMOD) && !defined(BLUETOOTH)
+  #if defined(RADIO_X9DP2019)
+    #define UE_AUXMOD_BT_EN_GPIO        GPIO_PIN(GPIOB, 2)  // PB.02
+  #elif defined(PCBXLITE)
+    #define UE_AUXMOD_BT_EN_GPIO        GPIO_PIN(GPIOE, 15) // PE.15 (X-Lite, X-Lite S/Pro)
+  #elif defined(PCBX9LITES)
+    #define UE_AUXMOD_BT_EN_GPIO        GPIO_PIN(GPIOD, 14) // PD.14
+  #elif defined(PCBX7ACCESS)
+    #define UE_AUXMOD_BT_EN_GPIO        GPIO_PIN(GPIOE, 12) // PE.12
+  #endif
+#endif
+
 // Serial Port
-#if (defined(PCBX7) && !defined(AUX_SERIAL)) || defined(PCBXLITE) || defined(PCBX9LITE) || defined(RADIO_X9DP2019)
+// UltraEdge R-AUXMOD-ALL: an AUXMOD image of the X-Lite, X9 Lite S and X9D+ 2019 sets AUX_SERIAL (the BT module's USART3)
+#if (defined(PCBX7) && !defined(AUX_SERIAL)) || ((defined(PCBXLITE) || defined(PCBX9LITE) || defined(RADIO_X9DP2019)) && !defined(AUX_SERIAL))
 #elif defined(RADIO_GX12)
   #define HARDWARE_TRAINER_AUX_SERIAL
   #define AUX_SERIAL_GPIO                   GPIOD
@@ -903,8 +919,8 @@
   // #define BT_DMA_Stream_RX              DMA1_Stream1
   // #define BT_DMA_Channel_RX             DMA_Channel_4
 #else
-  #if defined(PCBX9D) || defined(PCBX9DP) || defined(RADIO_FAMILY_JUMPER_T12) || defined(RADIO_TX12) || defined(RADIO_TX12MK2)|| defined(RADIO_BOXER) || defined(RADIO_GX12) || defined(RADIO_T8) || defined(RADIO_COMMANDO8) || defined(RADIO_ZORRO) || defined(UE_AUXMOD)
-    // To avoid change in modelsize, todo: remove me   (UE_AUXMOD, s60: the QX7 keeps its stock layout)
+  #if defined(PCBX9D) || defined(PCBX9DP) || defined(RADIO_FAMILY_JUMPER_T12) || defined(RADIO_TX12) || defined(RADIO_TX12MK2)|| defined(RADIO_BOXER) || defined(RADIO_GX12) || defined(RADIO_T8) || defined(RADIO_COMMANDO8) || defined(RADIO_ZORRO)
+    // To avoid change in modelsize, todo: remove me
     #define STORAGE_BLUETOOTH
   #endif
 #endif

@@ -45,6 +45,7 @@ const char* alertTitle(AlertId id)
     case ALERT_BOOT_KEYS_STUCK:       return STR_KEYSTUCK;
     case ALERT_BOOT_RTC_BATTERY:      return STR_BATTERY;
     case ALERT_BOOT_SOUND_OFF:        return STR_ALARMSWARN;
+    case ALERT_BOOT_RESTARTED:        return "Restarted";
     case ALERT_ANTENNA_BAD:           return STR_WARNING;
     case ALERT_STORAGE_ERROR:         return STR_STORAGE_WARNING;
     case ALERT_CURVES_REPAIRED:       return "Invalid curve data repaired";

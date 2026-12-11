@@ -176,13 +176,21 @@ static UsbSDConnected* usbConnectedWindow = nullptr;
 #endif
 
 #if defined(STM32) && !defined(SIMU)
+#if defined(USB_COMPANION)
+#include "thirdparty/ultraedge/ue_usb_mode.h"
+#endif
 // Model USB mode takes priority, falling back to the radio setting
 static uint8_t getModelUsbMode()
 {
+#if defined(USB_COMPANION)
+  // UltraEdge (owner 2026-12-10): a Storage model falls back to the radio's setting (ue_usb_mode.h)
+  return ueusb::modelMode(g_model.usbMode, g_eeGeneral.USBMode, USB_MAX_MODE);
+#else
   uint8_t mode = g_model.usbMode == USBMODE_GLOBAL ? g_eeGeneral.USBMode
                                                    : g_model.usbMode - 1;
   // e.g. serial selected on a target without USB serial
   return mode > USB_MAX_MODE ? USB_UNSELECTED_MODE : mode;
+#endif
 }
 #endif
 
@@ -598,6 +606,8 @@ __attribute__((weak)) void customUIActions() {}
 #if defined(USB_COMPANION)
 extern "C" void ultraedgeCompanionTick();   // ALL companion processing — MAIN task only (ADR-0020)
 extern "C" void ueCompanionMainSync();       // telemetry-queue register/deregister (MAIN task)
+extern "C" void ueLifeTick();                // R1: the link layer's lifecycle (MAIN task, every pass)
+extern "C" bool ueLifeRunning();             // R1: the companion tick may run
 #if defined(UE_AUXLINK)
 extern "C" bool ueAuxLinkPresent();          // s52 (ADR-0057): AUX port in "UltraEdge" mode
 #endif
@@ -645,10 +655,15 @@ static void systemMain()
     // not disturb the USB-connect flow — the Ask dialog regression).
     static bool ueWasSerial = false;
     static tmr10ms_t ueLastTick = 0;
+    // R1 (LIFECYCLE-REVIEW-2026-12-10): the link layer's lifecycle. This first pass marks the radio booted (edgeTxInit
+    // returned, the mixer runs, the watchdog is armed); the layer opens its ports after a settle time, stops for USB
+    // storage, and the companion tick below runs only while it is RUNNING.
+    ueLifeTick();
     bool ueSerial = (getSelectedUsbMode() == USB_SERIAL_MODE);
 #if defined(UE_AUXLINK)
     ueSerial = ueSerial || ueAuxLinkPresent();   // s52: an AUX port set to "UltraEdge" also carries the companion
 #endif
+    ueSerial = ueSerial && ueLifeRunning();      // R1: nothing of the link layer before boot completes or while stopped
     if (ueSerial || ueWasSerial) {
       ueWasSerial = ueSerial;
       if ((tmr10ms_t)(g_tmr10ms - ueLastTick) != 0) {

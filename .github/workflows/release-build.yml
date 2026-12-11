@@ -4,7 +4,9 @@
 #
 # Replaces the one-off 56-radio run on the build Mac (build-fw-all-radios.sh, ADR-0041). Same recipe as the public
 # self-build form (tools/ultraedge/ue-build.sh), with --official: the binaries carry the plain version label.
-# A version's extra images of a radio (compat 'variants', e.g. the qx7 'auxmod' image) are built whenever that radio is.
+# A version's extra images of a radio (compat 'variants', e.g. the qx7 'auxmod' image) are built whenever that radio is,
+# except a variant marked "release": false (self-build only, e.g. 'nolua'); "release": [radios] = released only for those
+# (R-AUXMOD-ALL 2026-12-10: 'auxmod' builds on every radio that supports the mod, the release carries the QX7's only).
 # Output: one artifact with every firmware (named as on the Release), its identity .txt, SHA256SUMS.txt and build-summary.tsv (OK / doesn't fit /
 # compile error per radio). Optionally attaches them to the tag's GitHub Release (which must already exist).
 # Run it from the Actions tab: Release build ▸ Run workflow. Free on this public repository.
@@ -17,6 +19,7 @@ on:
         description: "UltraEdge version (tag) to build"
         type: choice
         options:
+          - "1.3.1 beta · EdgeTX main (2026-11-19), UltraEdge 3.x export"
           - "1.3.0 beta · EdgeTX main (2026-11-19), UltraEdge 3.x export"
           - "1.2.2 production · EdgeTX 3.0-dev (main, 2026-08-29)"
           - "1.2.1 production · EdgeTX 3.0-dev (main, 2026-08-29)"
@@ -66,7 +69,7 @@ jobs:
           jobs = []   # one build per radio, plus one per extra image of that radio (id = <radio>-<variant>)
           for k in keys:
               jobs.append({"id": k, "radio": k, "variant": ""})
-              jobs += [{"id": f"{k}-{n}", "radio": k, "variant": n} for n, v in row.get("variants", {}).items() if k in v["radios"]]
+              jobs += [{"id": f"{k}-{n}", "radio": k, "variant": n} for n, v in row.get("variants", {}).items() if k in v["radios"] and (v.get("release", True) is True or (isinstance(v.get("release"), list) and k in v["release"]))]
           with open(os.environ["GITHUB_OUTPUT"], "a") as o:
               o.write(f"tag={row['tag']}\nversion={ue}\nradios={json.dumps([j['id'] for j in jobs])}\n"
                       f"matrix={json.dumps(jobs)}\nimage={row.get('image', 'ghcr.io/edgetx/edgetx-dev:latest')}\n")

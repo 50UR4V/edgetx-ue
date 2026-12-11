@@ -40,6 +40,7 @@
 #include "hal/rgbleds.h"
 
 #include "timers_driver.h"
+#include "lifecycle.h"
 
 #include "switches.h"
 #include "warning_checks.h"
@@ -1065,6 +1066,9 @@ void flightReset(uint8_t check)
 void edgeTxClose(uint8_t shutdown)
 {
   TRACE("edgeTxClose");
+#if defined(USB_COMPANION)
+  { extern void ueStop(); ueStop(); }   // UltraEdge R1: link layer down first (files, ports, bay, uehd)
+#endif
 
   watchdogSuspend(2000/*20s*/);
   suspendI2CTasks = true;
@@ -1386,6 +1390,16 @@ void edgeTxInit()
   // a restart in flight.
   bool heldByChecks = abnormalRebootTakeChecksHold();
 
+  // What the last boot left (lifecycle.h), read before anything records over
+  // it. A watchdog reset in a boot step is not a restart in flight: the RF
+  // had not been started, so it starts only through the checks, as on a
+  // first power-on.
+  lifecycleBootBegin();
+  if (lifecycleStoppedInBoot()) heldByChecks = true;
+  // After a reset the radio keeps itself powered from the start (pwrOn() in
+  // the reset handler): the watchdog covers the boot from here.
+  if (WAS_RESET_BY_WATCHDOG_OR_SOFTWARE()) lifecycleArmBootWatchdog();
+
   modelArenaInit();
   radioArenaInit();
 
@@ -1416,6 +1430,7 @@ void edgeTxInit()
 #endif
 
   // Load radio.yml so radio settings can be used
+  lifecycleStage(lifecycle::STAGE_RADIO_SETTINGS);
 #if defined(RTC_BACKUP_RAM)
   // Skip loading if EM startup and radio has RTC backup data
   if (!UNEXPECTED_SHUTDOWN())
@@ -1451,6 +1466,12 @@ void edgeTxInit()
 #endif
 #endif
 
+  // The radio keeps itself powered now: from here a stalled step restarts it
+  // instead of leaving it on and frozen (not before: the power-on hold must
+  // still be able to switch it off).
+  lifecycleArmBootWatchdog();
+  lifecycleStage(lifecycle::STAGE_POWER_ON);
+
   // SDCARD related stuff, only enable if normal boot
   if (!UNEXPECTED_SHUTDOWN()) {
 
@@ -1479,9 +1500,11 @@ void edgeTxInit()
     }
 #endif // defined(AUTOUPDATE)
 
+    lifecycleStage(lifecycle::STAGE_SD_LOGS);
     logsInit();
   }
 
+  lifecycleStage(lifecycle::STAGE_LUA_INIT);
   luaInitMainState();
 #if defined(COLORLCD) && defined(LUA)
   if (!UNEXPECTED_SHUTDOWN()) {
@@ -1491,6 +1514,7 @@ void edgeTxInit()
 #endif
 
   // handling of storage for radios
+  lifecycleStage(lifecycle::STAGE_STORAGE_READ);
 #if defined(RTC_BACKUP_RAM) && !defined(SIMU)
   if (UNEXPECTED_SHUTDOWN()) {
     // SDCARD not available, try to restore last model from RAM
@@ -1510,6 +1534,7 @@ void edgeTxInit()
   storageReadAll();
 #endif
 
+  lifecycleStage(lifecycle::STAGE_BOOT_DEFAULTS);
 #if defined(USB_COMPANION)
   { extern void ueXposDefaultsAtBoot(); ueXposDefaultsAtBoot(); }   // s58: a 6-pos a settings reset left uncalibrated gets the board's default steps
 #endif
@@ -1519,8 +1544,10 @@ void edgeTxInit()
   lcdSetContrast();
 #endif
 
+  lifecycleStage(lifecycle::STAGE_SERIAL_PORTS);
   initSerialPorts();
 
+  lifecycleStage(lifecycle::STAGE_AUDIO_FILES);
 #if defined(AUDIO)
   currentSpeakerVolume = requiredSpeakerVolume =
       limit<int>(0, g_eeGeneral.speakerVolume + VOLUME_LEVEL_DEF, VOLUME_LEVEL_MAX);
@@ -1543,6 +1570,10 @@ void edgeTxInit()
   if (g_eeGeneral.lightAutoOff < 1)
     g_eeGeneral.lightAutoOff = 1;
 #endif
+
+  // the B&W splash waits up to SPLASH_TIMEOUT by itself
+  lifecycleStage(lifecycle::STAGE_SPLASH_CHECKS,
+                 lifecycle::stageBudget(lifecycle::STAGE_SPLASH_CHECKS) + SPLASH_TIMEOUT);
 
   if (g_eeGeneral.backlightMode != e_backlight_mode_off) {
     // on Tx start turn the light on
@@ -1634,7 +1665,8 @@ void edgeTxInit()
   // pumped it, keeping RF silent until the boot checks clear. The calibration and
   // OPENTX_START_NO_CHECKS paths don't arm it, so start pulses immediately here.
   if (warningChecksIdle()) pulsesStart();
-  WDG_ENABLE(WDG_DURATION);
+  // armed already; the mixer takes over feeding as soon as it starts
+  lifecycleBootEnd();
 }
 
 #if defined(SEMIHOSTING)
