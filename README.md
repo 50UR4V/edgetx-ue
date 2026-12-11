@@ -5,7 +5,7 @@
 This is [EdgeTX](https://github.com/EdgeTX/edgetx) plus the UltraEdge companion overlay. It lets the **UltraEdge**
 Android app, connected over USB (or Bluetooth through an UltraEdge wireless module), edit supported model and radio settings, show telemetry and run Lua tools. The radio
 runs the control loop and validates every setting it saves. Unplug the phone and the radio keeps flying exactly as
-EdgeTX does. With the overlay compiled out, the build is byte-for-byte identical to upstream EdgeTX.
+EdgeTX does.
 
 New here? Start at [ultraedge.app](https://ultraedge.app).
 
