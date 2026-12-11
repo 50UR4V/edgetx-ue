@@ -7,7 +7,7 @@ with the propeller off.
 
 **Companion** builds (every black-and-white screen) remove the radio's own model and radio-settings
 menus; you change those in the app. **Full** builds (every colour screen) keep every EdgeTX menu. Want the radio's own menus on a
-black-and-white radio? Use the [v1.1.2.4](https://github.com/50UR4V/edgetx-ue/releases/tag/v1.1.2.4) full builds.
+Pocket, Zorro or QX7? Use the [v1.1.2.4](https://github.com/50UR4V/edgetx-ue/releases/tag/v1.1.2.4) full builds.
 
 ## Find your file
 Flash **only the file for your exact radio**. The Q X7 ACCESS is not the Q X7 and has its own file. Each file has a
@@ -84,7 +84,7 @@ radio's EdgeTX bootloader exactly as for an official EdgeTX `.uf2` (see the Edge
 ## After flashing
 1. Check the identity: on full builds, open SYS › Version; on companion builds, open any settings menu to see the
    UltraEdge screen. It should match your `.txt` (`ultraedge-…`, `UE 1.3.1`, GIT#, DATE).
-2. Connect the phone over USB (OTG data cable) and open UltraEdge 1.8. System › About radio shows the same identity.
+2. Connect the phone over USB (OTG data cable) and open UltraEdge 1.8.2. System › About radio shows the same identity.
 
 ## USB mode on companion builds
 Companion builds have no Radio Setup page, so the USB mode lives on the **UltraEdge** screen (press the radio's menu
